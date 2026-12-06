@@ -27,8 +27,62 @@ Shader *im2dOverrideShader;
 
 static int32 u_xform;
 
-#define STARTINDICES 10000
-#define STARTVERTICES 10000
+// immediate geometry is appended to ring buffers instead of respecifying the store per primitive,
+// a full ring is orphaned and writing starts over
+static const uint32 IM_RING_VERTEX_SIZE = 4*1024*1024;
+static const uint32 IM_RING_INDEX_SIZE = 1024*1024;
+
+struct ImRing
+{
+	uint32 size;
+	uint32 offset;
+};
+static ImRing im2DVertexRing, im2DIndexRing;
+static ImRing im3DVertexRing, im3DIndexRing;
+
+// the buffer must be bound to target, returns the byte offset the data went to
+static uint32
+imRingUpload(ImRing *ring, GLenum target, void *data, uint32 len, uint32 align)
+{
+	uint32 off = (ring->offset + align-1)/align*align;
+	if(off + len > ring->size){
+		if(len > ring->size)
+			ring->size = len*2;
+		glBufferData(target, ring->size, nil, GL_STREAM_DRAW);
+		off = 0;
+	}
+	ring->offset = off + len;
+	if(len == 0)
+		return off;
+	void *dst = nil;
+	if(gl3Caps.glversion >= 30)
+		dst = glMapBufferRange(target, off, len,
+			GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_RANGE_BIT | GL_MAP_UNSYNCHRONIZED_BIT);
+	if(dst){
+		memcpy(dst, data, len);
+		glUnmapBuffer(target);
+	}else
+		glBufferSubData(target, off, len, data);
+	return off;
+}
+
+static void
+imRingOpen(ImRing *ring, GLenum target, uint32 size)
+{
+	ring->size = size;
+	ring->offset = 0;
+	glBufferData(target, size, nil, GL_STREAM_DRAW);
+}
+
+// copy of a layout with the pointers moved to where the vertices were written
+static void
+imRebaseAttribs(AttribDesc *dst, AttribDesc *src, int32 n, uint32 base)
+{
+	for(int32 i = 0; i < n; i++){
+		dst[i] = src[i];
+		dst[i].offset += base;
+	}
+}
 
 static Shader *im2dShader;
 static AttribDesc im2dattribDesc[3] = {
@@ -63,26 +117,25 @@ openIm2D(void)
 	im2dShader = Shader::create(vs, fs);
 	assert(im2dShader);
 
-	glGenBuffers(1, &im2DIbo);
-	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, im2DIbo);
-	glBufferData(GL_ELEMENT_ARRAY_BUFFER, STARTINDICES*2, nil, GL_STREAM_DRAW);
-
-	glGenBuffers(1, &im2DVbo);
-	glBindBuffer(GL_ARRAY_BUFFER, im2DVbo);
-	glBufferData(GL_ARRAY_BUFFER, STARTVERTICES*sizeof(Im2DVertex), nil, GL_STREAM_DRAW);
-
 #ifdef RW_GL_USE_VAOS
 	glGenVertexArrays(1, &im2DVao);
 	glBindVertexArray(im2DVao);
-	setAttribPointers(im2dattribDesc, 3);
 #endif
+
+	glGenBuffers(1, &im2DIbo);
+	bindElementBuffer(im2DIbo);
+	imRingOpen(&im2DIndexRing, GL_ELEMENT_ARRAY_BUFFER, IM_RING_INDEX_SIZE);
+
+	glGenBuffers(1, &im2DVbo);
+	bindArrayBuffer(im2DVbo);
+	imRingOpen(&im2DVertexRing, GL_ARRAY_BUFFER, IM_RING_VERTEX_SIZE);
 }
 
 void
 closeIm2D(void)
 {
-	glDeleteBuffers(1, &im2DIbo);
-	glDeleteBuffers(1, &im2DVbo);
+	deleteBuffer(&im2DIbo);
+	deleteBuffer(&im2DVbo);
 #ifdef RW_GL_USE_VAOS
 	glDeleteVertexArrays(1, &im2DVao);
 #endif
@@ -132,26 +185,22 @@ im2DRenderPrimitive(PrimitiveType primType, void *vertices, int32 numVertices)
 	glBindVertexArray(im2DVao);
 #endif
 
-	// respecify the store at the size drawn: orphaning the whole STARTVERTICES store on every
-	// call had the driver hand out a fresh 280kb per draw, hundreds of times a frame
-	glBindBuffer(GL_ARRAY_BUFFER, im2DVbo);
-	glBufferData(GL_ARRAY_BUFFER, numVertices*sizeof(Im2DVertex), vertices, GL_STREAM_DRAW);
+	bindArrayBuffer(im2DVbo);
+	uint32 vbase = imRingUpload(&im2DVertexRing, GL_ARRAY_BUFFER, vertices,
+		numVertices*sizeof(Im2DVertex), sizeof(Im2DVertex));
 
 	if(im2dOverrideShader)
 		im2dOverrideShader->use();
 	else
 		im2dShader->use();
-#ifndef RW_GL_USE_VAOS
+	// vertices are stride aligned in the ring so the cached pointers stay valid
 	setAttribPointers(im2dattribDesc, 3);
-#endif
 
 	im2DSetXform();
 
 	flushCache();
-	glDrawArrays(primTypeMap[primType], 0, numVertices);
-#ifndef RW_GL_USE_VAOS
+	glDrawArrays(primTypeMap[primType], vbase/sizeof(Im2DVertex), numVertices);
 	disableAttribPointers(im2dattribDesc, 3);
-#endif
 }
 
 void
@@ -163,29 +212,28 @@ im2DRenderIndexedPrimitive(PrimitiveType primType,
 	glBindVertexArray(im2DVao);
 #endif
 
-	// stores at the size drawn, as im2DRenderPrimitive
-	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, im2DIbo);
-	glBufferData(GL_ELEMENT_ARRAY_BUFFER, numIndices*2, indices, GL_STREAM_DRAW);
+	bindElementBuffer(im2DIbo);
+	uint32 ibase = imRingUpload(&im2DIndexRing, GL_ELEMENT_ARRAY_BUFFER, indices, numIndices*2, 4);
 
-	glBindBuffer(GL_ARRAY_BUFFER, im2DVbo);
-	glBufferData(GL_ARRAY_BUFFER, numVertices*sizeof(Im2DVertex), vertices, GL_STREAM_DRAW);
+	bindArrayBuffer(im2DVbo);
+	uint32 vbase = imRingUpload(&im2DVertexRing, GL_ARRAY_BUFFER, vertices,
+		numVertices*sizeof(Im2DVertex), sizeof(Im2DVertex));
 
 	if(im2dOverrideShader)
 		im2dOverrideShader->use();
 	else
 		im2dShader->use();
-#ifndef RW_GL_USE_VAOS
-	setAttribPointers(im2dattribDesc, 3);
-#endif
+	// indices are relative to the first vertex, so the pointers move instead
+	AttribDesc attribs[3];
+	imRebaseAttribs(attribs, im2dattribDesc, 3, vbase);
+	setAttribPointers(attribs, 3);
 
 	im2DSetXform();
 
 	flushCache();
 	glDrawElements(primTypeMap[primType], numIndices,
-	               GL_UNSIGNED_SHORT, nil);
-#ifndef RW_GL_USE_VAOS
-	disableAttribPointers(im2dattribDesc, 3);
-#endif
+	               GL_UNSIGNED_SHORT, (void*)(uintptr)ibase);
+	disableAttribPointers(attribs, 3);
 }
 
 
@@ -220,26 +268,25 @@ openIm3D(void)
 	im3dShader = Shader::create(vs, fs);
 	assert(im3dShader);
 
-	glGenBuffers(1, &im3DIbo);
-	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, im3DIbo);
-	glBufferData(GL_ELEMENT_ARRAY_BUFFER, STARTINDICES*2, nil, GL_STREAM_DRAW);
-
-	glGenBuffers(1, &im3DVbo);
-	glBindBuffer(GL_ARRAY_BUFFER, im3DVbo);
-	glBufferData(GL_ARRAY_BUFFER, STARTVERTICES*sizeof(Im3DVertex), nil, GL_STREAM_DRAW);
-
 #ifdef RW_GL_USE_VAOS
 	glGenVertexArrays(1, &im3DVao);
 	glBindVertexArray(im3DVao);
-	setAttribPointers(im3dattribDesc, 4);
 #endif
+
+	glGenBuffers(1, &im3DIbo);
+	bindElementBuffer(im3DIbo);
+	imRingOpen(&im3DIndexRing, GL_ELEMENT_ARRAY_BUFFER, IM_RING_INDEX_SIZE);
+
+	glGenBuffers(1, &im3DVbo);
+	bindArrayBuffer(im3DVbo);
+	imRingOpen(&im3DVertexRing, GL_ARRAY_BUFFER, IM_RING_VERTEX_SIZE);
 }
 
 void
 closeIm3D(void)
 {
-	glDeleteBuffers(1, &im3DIbo);
-	glDeleteBuffers(1, &im3DVbo);
+	deleteBuffer(&im3DIbo);
+	deleteBuffer(&im3DVbo);
 #ifdef RW_GL_USE_VAOS
 	glDeleteVertexArrays(1, &im3DVao);
 #endif
@@ -274,12 +321,13 @@ im3DTransform(void *vertices, int32 numVertices, Matrix *world, uint32 flags)
 	glBindVertexArray(im3DVao);
 #endif
 
-	// the store at the size drawn, as im2DRenderPrimitive
-	glBindBuffer(GL_ARRAY_BUFFER, im3DVbo);
-	glBufferData(GL_ARRAY_BUFFER, numVertices*sizeof(Im3DVertex), vertices, GL_STREAM_DRAW);
-#ifndef RW_GL_USE_VAOS
-	setAttribPointers(im3dattribDesc, 4);
-#endif
+	bindArrayBuffer(im3DVbo);
+	uint32 vbase = imRingUpload(&im3DVertexRing, GL_ARRAY_BUFFER, vertices,
+		numVertices*sizeof(Im3DVertex), sizeof(Im3DVertex));
+	// pointers start at the vertices so plain and indexed draws both index from 0
+	AttribDesc attribs[4];
+	imRebaseAttribs(attribs, im3dattribDesc, 4, vbase);
+	setAttribPointers(attribs, 4);
 	num3DVertices = numVertices;
 	im3DFlags = flags;
 }
@@ -294,8 +342,6 @@ im3DSetVertexAlpha(void)
 void
 im3DRenderPrimitive(PrimitiveType primType)
 {
-	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, im3DIbo);
-
 	im3DSetVertexAlpha();
 	flushCache();
 	glDrawArrays(primTypeMap[primType], 0, num3DVertices);
@@ -304,13 +350,13 @@ im3DRenderPrimitive(PrimitiveType primType)
 void
 im3DRenderIndexedPrimitive(PrimitiveType primType, void *indices, int32 numIndices)
 {
-	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, im3DIbo);
-	glBufferData(GL_ELEMENT_ARRAY_BUFFER, numIndices*2, indices, GL_STREAM_DRAW);
+	bindElementBuffer(im3DIbo);
+	uint32 ibase = imRingUpload(&im3DIndexRing, GL_ELEMENT_ARRAY_BUFFER, indices, numIndices*2, 4);
 
 	im3DSetVertexAlpha();
 	flushCache();
 	glDrawElements(primTypeMap[primType], numIndices,
-	               GL_UNSIGNED_SHORT, nil);
+	               GL_UNSIGNED_SHORT, (void*)(uintptr)ibase);
 }
 
 void

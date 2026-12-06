@@ -169,6 +169,10 @@ struct Im2DVertex
 	float getV(void) { return this->v; }
 };
 
+// cached buffer bindings and attrib arrays, all gl3 code must go through these
+void bindArrayBuffer(uint32 buf);
+void bindElementBuffer(uint32 buf);
+void deleteBuffer(uint32 *buf);
 void setAttribPointers(AttribDesc *attribDescs, int32 numAttribs);
 void disableAttribPointers(AttribDesc *attribDescs, int32 numAttribs);
 void setupVertexInput(InstanceDataHeader *header);

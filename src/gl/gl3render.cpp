@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <assert.h>
 
 #include "../rwbase.h"
 #include "../rwerror.h"
@@ -71,23 +72,101 @@ drawInst(InstanceDataHeader *header, InstanceData *inst)
 }
 
 
+// mirror of the gl vertex input state so redundant binds and pointer calls can be skipped
+enum { MAX_CACHED_ATTRIBS = 32 };
+static uint32 curArrayBuffer;
+static uint32 curElementBuffer;
+#ifndef RW_GL_USE_VAOS
+static uint32 enabledAttribs;
+static AttribDesc curAttribs[MAX_CACHED_ATTRIBS];
+static uint32 curAttribBuffers[MAX_CACHED_ATTRIBS];
+#endif
+
+void
+bindArrayBuffer(uint32 buf)
+{
+	if(curArrayBuffer != buf){
+		glBindBuffer(GL_ARRAY_BUFFER, buf);
+		curArrayBuffer = buf;
+	}
+}
+
+void
+bindElementBuffer(uint32 buf)
+{
+#ifdef RW_GL_USE_VAOS
+	// element binding is vao state
+	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, buf);
+#else
+	if(curElementBuffer != buf){
+		glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, buf);
+		curElementBuffer = buf;
+	}
+#endif
+}
+
+void
+deleteBuffer(uint32 *buf)
+{
+	// gl unbinds a deleted buffer, and the name may be handed out again
+	if(curArrayBuffer == *buf)
+		curArrayBuffer = 0;
+	if(curElementBuffer == *buf)
+		curElementBuffer = 0;
+#ifndef RW_GL_USE_VAOS
+	for(int i = 0; i < MAX_CACHED_ATTRIBS; i++)
+		if(curAttribBuffers[i] == *buf)
+			curAttribBuffers[i] = ~0u;
+#endif
+	glDeleteBuffers(1, buf);
+}
+
 void
 setAttribPointers(AttribDesc *attribDescs, int32 numAttribs)
 {
 	AttribDesc *a;
+#ifdef RW_GL_USE_VAOS
 	for(a = attribDescs; a != &attribDescs[numAttribs]; a++){
 		glEnableVertexAttribArray(a->index);
 		glVertexAttribPointer(a->index, a->size, a->type, a->normalized,
 		                      a->stride, (void*)(uint64)a->offset);
 	}
+#else
+	uint32 wanted = 0;
+	for(a = attribDescs; a != &attribDescs[numAttribs]; a++){
+		assert(a->index < MAX_CACHED_ATTRIBS);
+		uint32 bit = 1u << a->index;
+		wanted |= bit;
+		if((enabledAttribs & bit) == 0)
+			glEnableVertexAttribArray(a->index);
+		AttribDesc *c = &curAttribs[a->index];
+		if(curAttribBuffers[a->index] != curArrayBuffer ||
+		   c->type != a->type || c->normalized != a->normalized || c->size != a->size ||
+		   c->stride != a->stride || c->offset != a->offset){
+			glVertexAttribPointer(a->index, a->size, a->type, a->normalized,
+			                      a->stride, (void*)(uint64)a->offset);
+			*c = *a;
+			curAttribBuffers[a->index] = curArrayBuffer;
+		}
+	}
+	// arrays the new layout doesn't use get disabled here instead of after every draw
+	uint32 unused = enabledAttribs & ~wanted;
+	for(uint32 i = 0; unused; i++, unused >>= 1)
+		if(unused & 1)
+			glDisableVertexAttribArray(i);
+	enabledAttribs = wanted;
+#endif
 }
 
 void
 disableAttribPointers(AttribDesc *attribDescs, int32 numAttribs)
 {
+#ifdef RW_GL_USE_VAOS
 	AttribDesc *a;
 	for(a = attribDescs; a != &attribDescs[numAttribs]; a++)
 		glDisableVertexAttribArray(a->index);
+#endif
+	// otherwise left enabled, the next setAttribPointers disables what it doesn't use
 }
 
 void
@@ -96,8 +175,8 @@ setupVertexInput(InstanceDataHeader *header)
 #ifdef RW_GL_USE_VAOS
 	glBindVertexArray(header->vao);
 #else
-	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, header->ibo);
-	glBindBuffer(GL_ARRAY_BUFFER, header->vbo);
+	bindElementBuffer(header->ibo);
+	bindArrayBuffer(header->vbo);
 	setAttribPointers(header->attribDesc, header->numAttribs);
 #endif
 	// deviation: without a normal stream the shader would read whatever the last enabled array left behind, d3d gives zero

@@ -194,9 +194,9 @@ skinInstanceCB(Geometry *geo, InstanceDataHeader *header, bool32 reinstance)
 
 #ifdef RW_GL_USE_VAOS
 	glBindVertexArray(header->vao);
-	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, header->ibo);
+	bindElementBuffer(header->ibo);
 #endif
-	glBindBuffer(GL_ARRAY_BUFFER, header->vbo);
+	bindArrayBuffer(header->vbo);
 	glBufferData(GL_ARRAY_BUFFER, header->totalNumVertex*attribs[0].stride,
 	             header->vertexBuffer, GL_STATIC_DRAW);
 #ifdef RW_GL_USE_VAOS
