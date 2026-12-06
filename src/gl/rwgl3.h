@@ -22,7 +22,7 @@ struct EngineOpenParams
 	SDL_Window **window;
 	bool32 fullscreen;
 #elif defined(LIBRW_SDL3)
-	SDL_Window **window;
+	SDL_Window **window;	// a window here is used instead of making one, it needs SDL_WINDOW_OPENGL
 	bool32 fullscreen;
 #elif defined(LIBRW_GLFW)
 	GLFWwindow **window;
