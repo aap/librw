@@ -80,6 +80,11 @@ const char *header_vert_src =
 
 "vec3 DoDynamicLight(vec3 V, vec3 N)\n"
 "{\n"
+"	// rw's d3d9 pipelines light with D3DRS_NORMALIZENORMALS on for scaled matrices and skinning,\n"
+"	// so the world normal is normalised here (a zero normal stays zero)\n"
+"	float nlen = length(N);\n"
+"	if(nlen > 0.0)\n"
+"		N /= nlen;\n"
 "	vec3 color = vec3(0.0, 0.0, 0.0);\n"
 "	for(int i = 0; i < MAX_LIGHTS; i++){\n"
 "		if(u_lightParams[i].x == 0.0)\n"

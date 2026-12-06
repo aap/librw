@@ -44,7 +44,9 @@ enum AlphaTestFunc
 {
 	ALPHAALWAYS,
 	ALPHAGREATEREQUAL,
-	ALPHALESS
+	ALPHALESS,
+	// rw 3's rwALPHATESTFUNCTIONGREATER: a ref of 0 drops fully transparent pixels
+	ALPHAGREATER
 };
 
 enum StencilOp

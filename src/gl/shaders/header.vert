@@ -79,6 +79,11 @@ uniform vec4 u_surfProps;	// amb, spec, diff, extra
 
 vec3 DoDynamicLight(vec3 V, vec3 N)
 {
+	// rw's d3d9 pipelines light with D3DRS_NORMALIZENORMALS on for scaled matrices and skinning,
+	// so the world normal is normalised here (a zero normal stays zero)
+	float nlen = length(N);
+	if(nlen > 0.0)
+		N /= nlen;
 	vec3 color = vec3(0.0, 0.0, 0.0);
 	for(int i = 0; i < MAX_LIGHTS; i++){
 		if(u_lightParams[i].x == 0.0)

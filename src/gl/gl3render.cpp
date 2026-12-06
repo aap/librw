@@ -100,6 +100,12 @@ setupVertexInput(InstanceDataHeader *header)
 	glBindBuffer(GL_ARRAY_BUFFER, header->vbo);
 	setAttribPointers(header->attribDesc, header->numAttribs);
 #endif
+	// deviation: without a normal stream the shader would read whatever the last enabled array left behind, d3d gives zero
+	AttribDesc *a;
+	for(a = header->attribDesc; a != &header->attribDesc[header->numAttribs]; a++)
+		if(a->index == ATTRIB_NORMAL)
+			return;
+	glVertexAttrib4f(ATTRIB_NORMAL, 0.0f, 0.0f, 0.0f, 0.0f);
 }
 
 void

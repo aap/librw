@@ -132,9 +132,10 @@ im2DRenderPrimitive(PrimitiveType primType, void *vertices, int32 numVertices)
 	glBindVertexArray(im2DVao);
 #endif
 
+	// respecify the store at the size drawn: orphaning the whole STARTVERTICES store on every
+	// call had the driver hand out a fresh 280kb per draw, hundreds of times a frame
 	glBindBuffer(GL_ARRAY_BUFFER, im2DVbo);
-	glBufferData(GL_ARRAY_BUFFER, STARTVERTICES*sizeof(Im2DVertex), nil, GL_STREAM_DRAW);
-	glBufferSubData(GL_ARRAY_BUFFER, 0, numVertices*sizeof(Im2DVertex), vertices);
+	glBufferData(GL_ARRAY_BUFFER, numVertices*sizeof(Im2DVertex), vertices, GL_STREAM_DRAW);
 
 	if(im2dOverrideShader)
 		im2dOverrideShader->use();
@@ -162,13 +163,12 @@ im2DRenderIndexedPrimitive(PrimitiveType primType,
 	glBindVertexArray(im2DVao);
 #endif
 
+	// stores at the size drawn, as im2DRenderPrimitive
 	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, im2DIbo);
-	glBufferData(GL_ELEMENT_ARRAY_BUFFER, STARTINDICES*2, nil, GL_STREAM_DRAW);
-	glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 0, numIndices*2, indices);
+	glBufferData(GL_ELEMENT_ARRAY_BUFFER, numIndices*2, indices, GL_STREAM_DRAW);
 
 	glBindBuffer(GL_ARRAY_BUFFER, im2DVbo);
-	glBufferData(GL_ARRAY_BUFFER, STARTVERTICES*sizeof(Im2DVertex), nil, GL_STREAM_DRAW);
-	glBufferSubData(GL_ARRAY_BUFFER, 0, numVertices*sizeof(Im2DVertex), vertices);
+	glBufferData(GL_ARRAY_BUFFER, numVertices*sizeof(Im2DVertex), vertices, GL_STREAM_DRAW);
 
 	if(im2dOverrideShader)
 		im2dOverrideShader->use();
@@ -208,6 +208,7 @@ static uint32 im3DVbo, im3DIbo;
 static uint32 im3DVao;
 #endif
 static int32 num3DVertices;	// not actually needed here
+static uint32 im3DFlags;	// flags of the last im3DTransform
 
 void
 openIm3D(void)
@@ -270,16 +271,24 @@ im3DTransform(void *vertices, int32 numVertices, Matrix *world, uint32 flags)
 		SetRenderStatePtr(TEXTURERASTER, nil);
 
 #ifdef RW_GL_USE_VAOS
-	glBindVertexArray(im2DVao);
+	glBindVertexArray(im3DVao);
 #endif
 
+	// the store at the size drawn, as im2DRenderPrimitive
 	glBindBuffer(GL_ARRAY_BUFFER, im3DVbo);
-	glBufferData(GL_ARRAY_BUFFER, STARTVERTICES*sizeof(Im3DVertex), nil, GL_STREAM_DRAW);
-	glBufferSubData(GL_ARRAY_BUFFER, 0, numVertices*sizeof(Im3DVertex), vertices);
+	glBufferData(GL_ARRAY_BUFFER, numVertices*sizeof(Im3DVertex), vertices, GL_STREAM_DRAW);
 #ifndef RW_GL_USE_VAOS
 	setAttribPointers(im3dattribDesc, 4);
 #endif
 	num3DVertices = numVertices;
+	im3DFlags = flags;
+}
+
+// rw's d3d9 im3d submit node: vertex alpha on unless allopaque, and it stays set
+static void
+im3DSetVertexAlpha(void)
+{
+	SetRenderState(VERTEXALPHA, !(im3DFlags & im3d::ALLOPAQUE));
 }
 
 void
@@ -287,6 +296,7 @@ im3DRenderPrimitive(PrimitiveType primType)
 {
 	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, im3DIbo);
 
+	im3DSetVertexAlpha();
 	flushCache();
 	glDrawArrays(primTypeMap[primType], 0, num3DVertices);
 }
@@ -295,9 +305,9 @@ void
 im3DRenderIndexedPrimitive(PrimitiveType primType, void *indices, int32 numIndices)
 {
 	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, im3DIbo);
-	glBufferData(GL_ELEMENT_ARRAY_BUFFER, STARTINDICES*2, nil, GL_STREAM_DRAW);
-	glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 0, numIndices*2, indices);
+	glBufferData(GL_ELEMENT_ARRAY_BUFFER, numIndices*2, indices, GL_STREAM_DRAW);
 
+	im3DSetVertexAlpha();
 	flushCache();
 	glDrawElements(primTypeMap[primType], numIndices,
 	               GL_UNSIGNED_SHORT, nil);

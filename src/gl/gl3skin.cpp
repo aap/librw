@@ -153,9 +153,12 @@ skinInstanceCB(Geometry *geo, InstanceDataHeader *header, bool32 reinstance)
 	if(isPrelit && (!reinstance || geo->lockedSinceInst&Geometry::LOCKPRELIGHT)){
 		for(a = attribs; a->index != ATTRIB_COLOR; a++)
 			;
-		instColor(VERT_RGBA, verts + a->offset,
+		bool32 vertexAlpha = instColor(VERT_RGBA, verts + a->offset,
 			  geo->colors,
 			  header->totalNumVertex, a->stride);
+		// the render cb reads it per mesh
+		for(uint32 i = 0; i < header->numMeshes; i++)
+			header->inst[i].vertexAlpha = vertexAlpha;
 	}
 
 	// Texture coordinates
@@ -217,6 +220,9 @@ uploadSkinMatrices(Atomic *a)
 	Skin *skin = Skin::get(a->geometry);
 	Matrix *m = (Matrix*)skinMatrices;
 	HAnimHierarchy *hier = Skin::getHierarchy(a);
+	// palette holds 64 bones
+	int n = hier && hier->numNodes < 64 ? hier->numNodes : 64;
+	int nb = skin->numBones < 64 ? skin->numBones : 64;
 
 	if(hier){
 		Matrix *invMats = (Matrix*)skin->inverseMatrices;
@@ -224,7 +230,7 @@ uploadSkinMatrices(Atomic *a)
 
 		assert(skin->numBones == hier->numNodes);
 		if(hier->flags & HAnimHierarchy::LOCALSPACEMATRICES){
-			for(i = 0; i < hier->numNodes; i++){
+			for(i = 0; i < n; i++){
 				invMats[i].flags = 0;
 				Matrix::mult(m, &invMats[i], &hier->matrices[i]);
 				m++;
@@ -232,7 +238,7 @@ uploadSkinMatrices(Atomic *a)
 		}else{
 			Matrix invAtmMat;
 			Matrix::invert(&invAtmMat, a->getFrame()->getLTM());
-			for(i = 0; i < hier->numNodes; i++){
+			for(i = 0; i < n; i++){
 				invMats[i].flags = 0;
 				Matrix::mult(&tmp, &hier->matrices[i], &invAtmMat);
 				Matrix::mult(m, &invMats[i], &tmp);
@@ -240,7 +246,7 @@ uploadSkinMatrices(Atomic *a)
 			}
 		}
 	}else{
-		for(i = 0; i < skin->numBones; i++){
+		for(i = 0; i < nb; i++){
 			m->setIdentity();
 			m++;
 		}
