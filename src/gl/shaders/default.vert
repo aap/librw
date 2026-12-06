@@ -1,3 +1,8 @@
+#ifdef TEX0_TRANSFORM
+// stage 0's texture transform, d3d's D3DTS_TEXTURE0 with D3DTTFF_COUNT2
+uniform mat4 u_texMatrix0;
+#endif
+
 VSIN(ATTRIB_POS)	vec3 in_pos;
 
 VSOUT vec4 v_color;
@@ -11,7 +16,11 @@ main(void)
 	gl_Position = u_proj * u_view * Vertex;
 	vec3 Normal = mat3(u_world) * in_normal;
 
+#ifdef TEX0_TRANSFORM
+	v_tex0 = (u_texMatrix0 * vec4(in_tex0, 0.0, 1.0)).xy;
+#else
 	v_tex0 = in_tex0;
+#endif
 
 	v_color = in_color;
 	v_color.rgb += u_ambLight.rgb*surfAmbient;

@@ -239,9 +239,10 @@ uvAnimParamInterpCB(void *out, void *in1, void *in2, float32 t, void *custom)
 	UVAnimKeyFrame *kf2 = (UVAnimKeyFrame*)in2;
 	float32 f = (t - kf1->time) / (kf2->time - kf1->time);
 
+	// as rw's RpUVAnimParamKeyFrameInterpolate: the angle is wrapped once into [-pi, pi]
 	float32 a = kf2->uv[0] - kf1->uv[0];
-	while(a < (float)M_PI) a += 2 * (float)M_PI;
-	while(a > (float)M_PI) a -= 2 * (float)M_PI;
+	if(a < -(float)M_PI) a += 2 * (float)M_PI;
+	else if(a > (float)M_PI) a -= 2 * (float)M_PI;
 	intf->uv[0] = a*f + kf1->uv[0];
 	intf->uv[1] = (kf2->uv[1] - kf1->uv[1])*f + kf1->uv[1];
 	intf->uv[2] = (kf2->uv[2] - kf1->uv[2])*f + kf1->uv[2];
@@ -291,6 +292,38 @@ registerUVAnimInterpolator(void)
 
 int32 uvAnimOffset;
 
+// as rw's _rpUVAnimCreateConsistantMatrices: a matrix for each uv channel
+// an animation node is mapped to, and none for the others
+static bool32
+createConsistentMatrices(UVAnim *uvanim)
+{
+	for(int32 uv = 0; uv < 2; uv++){
+		bool32 needed = 0;
+		for(int32 i = 0; i < 8 && !needed; i++){
+			AnimInterpolator *ip = uvanim->interp[i];
+			if(ip == nil)
+				continue;
+			UVAnimCustomData *custom = UVAnimCustomData::get(ip->currentAnim);
+			for(int32 j = 0; j < ip->numNodes; j++)
+				if(custom->nodeToUVChannel[j] == uv){
+					needed = 1;
+					break;
+				}
+		}
+		if(needed){
+			if(uvanim->uv[uv] == nil){
+				uvanim->uv[uv] = Matrix::create();
+				if(uvanim->uv[uv] == nil)
+					return 0;
+			}
+		}else if(uvanim->uv[uv]){
+			uvanim->uv[uv]->destroy();
+			uvanim->uv[uv] = nil;
+		}
+	}
+	return 1;
+}
+
 static void*
 createUVAnim(void *object, int32 offset, int32)
 {
@@ -305,6 +338,11 @@ destroyUVAnim(void *object, int32 offset, int32)
 {
 	UVAnim *uvanim;
 	uvanim = PLUGINOFFSET(UVAnim, object, offset);
+	for(int32 i = 0; i < 2; i++)
+		if(uvanim->uv[i]){
+			uvanim->uv[i]->destroy();
+			uvanim->uv[i] = nil;
+		}
 	for(int32 i = 0; i < 8; i++){
 		AnimInterpolator *ip = uvanim->interp[i];
 		if(ip){
@@ -336,6 +374,9 @@ copyUVAnim(void *dst, void *src, int32 offset, int32)
 			dstuvanim->interp[i] = dstip;
 		}
 	}
+	// deviation: rw's copy shares the source's interpolators and matrices, here
+	// the copy has its own
+	createConsistentMatrices(dstuvanim);
 	return dst;
 }
 
@@ -353,6 +394,12 @@ makeDummyAnimation(const char *name)
 	frames[0].prev = nil;
 	frames[1].time = 1.0;
 	frames[1].prev = &frames[0];
+	// identity keyframes, as rw's CreateDummyAnim
+	for(int32 i = 0; i < 2; i++){
+		frames[i].uv[0] = 1.0f; frames[i].uv[1] = 0.0f;
+		frames[i].uv[2] = 0.0f; frames[i].uv[3] = 1.0f;
+		frames[i].uv[4] = 0.0f; frames[i].uv[5] = 0.0f;
+	}
 	return anim;
 }
 
@@ -371,28 +418,29 @@ readUVAnim(Stream *stream, int32, void *object, int32 offset, int32)
 		if(mask & bit){
 			stream->read8(name, 32);
 			Animation *anim = nil;
+			bool32 ownRef = 0;
 			if(currentUVAnimDictionary)
 				anim = currentUVAnimDictionary->find(name);
 			if(anim == nil){
 				anim = makeDummyAnimation(name);
 				if(currentUVAnimDictionary)
 					currentUVAnimDictionary->add(anim);
+				else
+					ownRef = 1;	// material owns the initial ref
 			}
 			UVAnimCustomData *custom = UVAnimCustomData::get(anim);
 			AnimInterpolator *interp;
 			interp = AnimInterpolator::create(anim->getNumNodes(),
 				anim->interpInfo->interpKeyFrameSize);
 			interp->setCurrentAnim(anim);
-			custom->refCount++;
+			if(!ownRef)
+				custom->refCount++;
 			uvanim->interp[i] = interp;
 		}
 		bit <<= 1;
 	}
-	// TEMP
-	if(uvanim->uv[0] == nil)
-		uvanim->uv[0] = Matrix::create();
-	if(uvanim->uv[1] == nil)
-		uvanim->uv[1] = Matrix::create();
+	if(!createConsistentMatrices(uvanim))
+		return nil;
 	return stream;
 }
 
@@ -473,7 +521,7 @@ void
 UVAnim::applyUpdate(Material *mat)
 {
 	int32 i, j;
-	int32 uv;
+	uint32 uv;
 	Matrix m;
 	UVAnim *uvanim = PLUGINOFFSET(UVAnim, mat, uvAnimOffset);
 	for(i = 0; i < 2; i++)
@@ -488,7 +536,7 @@ UVAnim::applyUpdate(Material *mat)
 		UVAnimCustomData *custom = UVAnimCustomData::get(ip->currentAnim);
 		for(j = 0; j < ip->numNodes; j++){
 			InterpFrameHeader *f = ip->getInterpFrame(j);
-			uv = custom->nodeToUVChannel[j];
+			uv = (uint32)custom->nodeToUVChannel[j];
 			if(uv < 2 && uvanim->uv[uv]){
 				ip->applyCB(&m, f);
 				uvanim->uv[uv]->transform(&m, COMBINEPRECONCAT);

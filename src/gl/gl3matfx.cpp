@@ -26,13 +26,34 @@ namespace gl3 {
 
 static Shader *envShader, *envShader_noAT;
 static Shader *envShader_fullLight, *envShader_fullLight_noAT;
+static Shader *uvShader, *uvShader_noAT;
+static Shader *uvShader_fullLight, *uvShader_fullLight_noAT;
 static int32 u_texMatrix;
+static int32 u_texMatrix0;
 static int32 u_fxparams;
 static int32 u_colorClamp;
 static int32 u_envColor;
 
+// as d3d9's ApplyAnimTextureMatrix: stage 0's D3DTTFF_COUNT2 transform of (u, v, 1),
+// u' = right.x*u + up.x*v + pos.x and v' = right.y*u + up.y*v + pos.y
+static void
+uploadUVMatrix(Matrix *uv)
+{
+	RawMatrix texMat;
+	texMat.right.set(uv->right.x, uv->right.y, 0.0f);
+	texMat.rightw = 0.0f;
+	texMat.up.set(uv->up.x, uv->up.y, 0.0f);
+	texMat.upw = 0.0f;
+	texMat.at.set(0.0f, 0.0f, 1.0f);
+	texMat.atw = 0.0f;
+	texMat.pos.set(uv->pos.x, uv->pos.y, 0.0f);
+	texMat.posw = 1.0f;
+	setUniform(u_texMatrix0, &texMat);
+}
+
+// uv is the uv animation's base transform, nil for none
 void
-matfxDefaultRender(InstanceDataHeader *header, InstanceData *inst, int32 vsBits, uint32 flags)
+matfxDefaultRender(InstanceDataHeader *header, InstanceData *inst, int32 vsBits, uint32 flags, Matrix *uv = nil)
 {
 	Material *m;
 	m = inst->material;
@@ -43,7 +64,21 @@ matfxDefaultRender(InstanceDataHeader *header, InstanceData *inst, int32 vsBits,
 
 	rw::SetRenderState(VERTEXALPHA, inst->vertexAlpha || m->color.alpha != 0xFF);
 
-	if((vsBits & VSLIGHT_MASK) == 0){
+	// as d3d9, an identity transform is left off
+	if(m->texture && uv && !(uv->flags & Matrix::IDENTITY)){
+		uploadUVMatrix(uv);
+		if((vsBits & VSLIGHT_MASK) == 0){
+			if(getAlphaTest())
+				uvShader->use();
+			else
+				uvShader_noAT->use();
+		}else{
+			if(getAlphaTest())
+				uvShader_fullLight->use();
+			else
+				uvShader_fullLight_noAT->use();
+		}
+	}else if((vsBits & VSLIGHT_MASK) == 0){
 		if(getAlphaTest())
 			defaultShader->use();
 		else
@@ -71,8 +106,12 @@ void
 uploadEnvMatrix(Frame *frame)
 {
 	Matrix invMat;
-	if(frame == nil)
+	bool32 flipU = MatFX::envMapFlipU;
+	if(frame == nil){
 		frame = engine->currentCamera->getFrame();
+		// rw d3d9 view space is mirrored in x
+		flipU = !flipU;
+	}
 
 	// cache the matrix across multiple meshes
 	static RawMatrix envMtx;
@@ -86,7 +125,7 @@ uploadEnvMatrix(Frame *frame)
 		convMatrix(&invMtx, &invMat);
 		invMtx.pos.set(0.0f, 0.0f, 0.0f);
 		float uscale = fabs(normal2texcoord.right.x);
-		normal2texcoord.right.x = MatFX::envMapFlipU ? -uscale : uscale;
+		normal2texcoord.right.x = flipU ? -uscale : uscale;
 		RawMatrix::mult(&envMtx, &invMtx, &normal2texcoord);
 	}
 	setUniform(u_texMatrix, &envMtx);
@@ -130,6 +169,7 @@ matfxEnvRender(InstanceDataHeader *header, InstanceData *inst, int32 vsBits, uin
 	setUniform(u_envColor, envcol);
 
 	rw::SetRenderState(VERTEXALPHA, 1);
+	int32 savedSrcBlend = rw::GetRenderState(SRCBLEND);
 	rw::SetRenderState(SRCBLEND, BLENDONE);
 
 	if((vsBits & VSLIGHT_MASK) == 0){
@@ -146,7 +186,7 @@ matfxEnvRender(InstanceDataHeader *header, InstanceData *inst, int32 vsBits, uin
 
 	drawInst(header, inst);
 
-	rw::SetRenderState(SRCBLEND, BLENDSRCALPHA);
+	rw::SetRenderState(SRCBLEND, savedSrcBlend);
 }
 
 void
@@ -171,6 +211,12 @@ matfxRenderCB(Atomic *atomic, InstanceDataHeader *header)
 		else switch(matfx->type){
 		case MatFX::ENVMAP:
 			matfxEnvRender(header, inst, vsBits, flags, &matfx->fx[0].env);
+			break;
+		case MatFX::UVTRANSFORM:
+		// deviation: the dual pass isn't implemented here, so a dual uv transform's base
+		// transform is applied to the default render (d3d9's dual pass applies it to stage 0 too)
+		case MatFX::DUALUVTRANSFORM:
+			matfxDefaultRender(header, inst, vsBits, flags, matfx->fx[0].uvtransform.baseTransform);
 			break;
 		default:
 			matfxDefaultRender(header, inst, vsBits, flags);
@@ -214,6 +260,24 @@ matfxOpen(void *o, int32, int32)
 	envShader_fullLight_noAT = Shader::create(vs_fullLight, fs_noAT);
 	assert(envShader_fullLight_noAT);
 
+	// the default shader with stage 0's texture transform, for uv animations
+#include "shaders/default_vs_gl.inc"
+#include "shaders/simple_fs_gl.inc"
+	const char *vs_uv[] = { shaderDecl, "#define TEX0_TRANSFORM\n", header_vert_src, default_vert_src, nil };
+	const char *vs_uv_fullLight[] = { shaderDecl, "#define TEX0_TRANSFORM\n#define DIRECTIONALS\n#define POINTLIGHTS\n#define SPOTLIGHTS\n", header_vert_src, default_vert_src, nil };
+	const char *fs_uv[] = { shaderDecl, header_frag_src, simple_frag_src, nil };
+	const char *fs_uv_noAT[] = { shaderDecl, "#define NO_ALPHATEST\n", header_frag_src, simple_frag_src, nil };
+
+	uvShader = Shader::create(vs_uv, fs_uv);
+	assert(uvShader);
+	uvShader_noAT = Shader::create(vs_uv, fs_uv_noAT);
+	assert(uvShader_noAT);
+
+	uvShader_fullLight = Shader::create(vs_uv_fullLight, fs_uv);
+	assert(uvShader_fullLight);
+	uvShader_fullLight_noAT = Shader::create(vs_uv_fullLight, fs_uv_noAT);
+	assert(uvShader_fullLight_noAT);
+
 	return o;
 }
 
@@ -231,6 +295,14 @@ matfxClose(void *o, int32, int32)
 	envShader_fullLight = nil;
 	envShader_fullLight_noAT->destroy();
 	envShader_fullLight_noAT = nil;
+	uvShader->destroy();
+	uvShader = nil;
+	uvShader_noAT->destroy();
+	uvShader_noAT = nil;
+	uvShader_fullLight->destroy();
+	uvShader_fullLight = nil;
+	uvShader_fullLight_noAT->destroy();
+	uvShader_fullLight_noAT = nil;
 
 	return o;
 }
@@ -239,6 +311,7 @@ void
 initMatFX(void)
 {
 	u_texMatrix = registerUniform("u_texMatrix", UNIFORM_MAT4);
+	u_texMatrix0 = registerUniform("u_texMatrix0", UNIFORM_MAT4);
 	u_fxparams = registerUniform("u_fxparams", UNIFORM_VEC4);
 	u_colorClamp = registerUniform("u_colorClamp", UNIFORM_VEC4);
 	u_envColor = registerUniform("u_envColor", UNIFORM_VEC4);

@@ -259,10 +259,20 @@ AnimInterpolator::addTime(float32 t)
 	if(t <= 0.0f)
 		return;
 	this->currentTime += t;
-	// reset animation
+	// loop back to the start as rw's RtAnimInterpolatorAddAnimTime does: the time past the end carries over
+	// and the frames are interpolated at it, rather than restarting at 0 and losing that time
 	if(this->currentTime > this->currentAnim->duration){
+		float32 duration = this->currentAnim->duration;
+		float32 saveTime = this->currentTime;
+		// deviation: rw's loop never ends on a duration of 0, start such an animation over
+		if(duration > 0.0f){
+			do
+				saveTime -= duration;
+			while(saveTime > duration);
+		}else
+			saveTime = 0.0f;
 		this->setCurrentAnim(this->currentAnim);
-		return;
+		this->currentTime = saveTime;
 	}
 	KeyFrameHeader *last = this->getAnimFrame(this->currentAnim->numFrames);
 	KeyFrameHeader *next = (KeyFrameHeader*)this->nextFrame;
