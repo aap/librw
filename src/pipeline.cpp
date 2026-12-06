@@ -89,9 +89,10 @@ instV3d(int type, uint8 *dst, V3d *src, uint32 numVertices, uint32 stride)
 		}
 	else if(type == VERT_COMPNORM)
 		for(uint32 i = 0; i < numVertices; i++){
-			uint32 n = ((((uint32)(src->z *  511.0f)) & 0x3ff) << 22) |
-				   ((((uint32)(src->y * 1023.0f)) & 0x7ff) << 11) |
-				   ((((uint32)(src->x * 1023.0f)) & 0x7ff) <<  0);
+			// via int32: negative float to uint32 is undefined
+			uint32 n = ((((uint32)(int32)(src->z *  511.0f)) & 0x3ff) << 22) |
+				   ((((uint32)(int32)(src->y * 1023.0f)) & 0x7ff) << 11) |
+				   ((((uint32)(int32)(src->x * 1023.0f)) & 0x7ff) <<  0);
 			*(uint32*)dst = n;
 			dst += stride;
 			src++;

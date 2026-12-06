@@ -77,7 +77,14 @@ Raster::create(int32 width, int32 height, int32 depth, int32 format, int32 platf
 	s_plglist.construct(raster);
 
 //	printf("%d %d %d %d\n", raster->type, raster->width, raster->height, raster->depth);
-	return engine->driver[raster->platform]->rasterCreate(raster);
+	Raster *r = engine->driver[raster->platform]->rasterCreate(raster);
+	if(r == nil){
+		// driver failed, don't leak
+		s_plglist.destruct(raster);
+		rwFree(raster);
+		numAllocated--;
+	}
+	return r;
 }
 
 void
@@ -175,7 +182,11 @@ Raster::createFromImage(Image *image, int32 platform)
 	raster = Raster::create(width, height, depth, format, platform);
 	if(raster == nil)
 		return nil;
-	return raster->setFromImage(image, platform);
+	if(raster->setFromImage(image, platform) == nil){
+		raster->destroy();
+		return nil;
+	}
+	return raster;
 }
 
 Image*
@@ -444,11 +455,14 @@ d3d_to_gl3(rw::Raster *ras)
 
 	Raster *newras = Raster::create(ras->width, ras->height, ras->depth,
 		                        ras->format | Raster::TEXTURE | Raster::DONTALLOCATE);
+	if(newras == nil)
+		return nil;
 	int numLevels = ras->getNumLevels();
 	gl3::allocateDXT(newras, dxt, numLevels, d3dras->hasAlpha);
 	for(int i = 0; i < numLevels; i++){
 		uint8 *srcpx = ras->lock(i, Raster::LOCKREAD);
 		uint8 *dstpx = newras->lock(i, Raster::LOCKWRITE | Raster::LOCKNOFETCH);
+		// the lock gives ras this level's size
 		flipDXT(dxt, dstpx, srcpx, ras->width, ras->height);
 		ras->unlock(i);
 		newras->unlock(i);
@@ -480,11 +494,14 @@ xbox_to_gl3(rw::Raster *ras)
 
 	Raster *newras = Raster::create(ras->width, ras->height, ras->depth,
 		                        ras->format | Raster::TEXTURE | Raster::DONTALLOCATE);
+	if(newras == nil)
+		return nil;
 	int numLevels = ras->getNumLevels();
 	gl3::allocateDXT(newras, dxt, numLevels, xboxras->hasAlpha);
 	for(int i = 0; i < numLevels; i++){
 		uint8 *srcpx = ras->lock(i, Raster::LOCKREAD);
 		uint8 *dstpx = newras->lock(i, Raster::LOCKWRITE | Raster::LOCKNOFETCH);
+		// the lock gives ras this level's size
 		flipDXT(dxt, dstpx, srcpx, ras->width, ras->height);
 		ras->unlock(i);
 		newras->unlock(i);
@@ -532,17 +549,27 @@ Raster::convertTexToCurrentPlatform(rw::Raster *ras)
 	// fall back to going through Image directly
 	int32 width, height, depth, format;
 	Image *img = ras->toImage();
+	if(img == nil)
+		return ras;
 	// TODO: maybe don't *always* do this?
 	img->unpalettize();
 	Raster::imageFindRasterFormat(img, Raster::TEXTURE, &width, &height, &depth, &format);
 	format |= ras->format & (Raster::MIPMAP | Raster::AUTOMIPMAP);
 	Raster *newras = Raster::create(width, height, depth, format);
+	if(newras == nil){
+		img->destroy();
+		return ras;
+	}
 	newras->setFromImage(img);
 	img->destroy();
 	int numLevels = ras->getNumLevels();
 	for(int i = 1; i < numLevels; i++){
 		ras->lock(i, Raster::LOCKREAD);
 		img = ras->toImage();
+		if(img == nil){
+			ras->unlock(i);
+			continue;
+		}
 		// TODO: maybe don't *always* do this?
 		img->unpalettize();
 		newras->lock(i, Raster::LOCKWRITE|Raster::LOCKNOFETCH);

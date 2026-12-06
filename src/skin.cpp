@@ -356,7 +356,7 @@ skinClose(void *o, int32, int32)
 {
 	for(uint i = 0; i < nelem(skinGlobals.pipelines); i++)
 		if(skinGlobals.pipelines[i] == skinGlobals.dummypipe)
-			matFXGlobals.pipelines[i] = nil;
+			skinGlobals.pipelines[i] = nil;
 	skinGlobals.dummypipe->destroy();
 	skinGlobals.dummypipe = nil;
 	return o;

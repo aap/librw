@@ -329,8 +329,16 @@ Matrix::mult(Matrix *dst, const Matrix *src1, const Matrix *src2)
 	else if(src2->flags & IDENTITY)
 		*dst = *src1;
 	else{
-		mult_(dst, src1, src2);
-		dst->flags = src1->flags & src2->flags;
+		// rw's x86 multiply reads each row of src1 before it writes that row of dst,
+		// so dst may be one of the sources (Interior_c::CalcMatrix passes dst as src1)
+		Matrix tmp;
+		uint32 flags = src1->flags & src2->flags;
+		mult_(&tmp, src1, src2);
+		dst->right = tmp.right;
+		dst->up = tmp.up;
+		dst->at = tmp.at;
+		dst->pos = tmp.pos;
+		dst->flags = flags;
 	}
 	return dst;
 }
@@ -409,51 +417,62 @@ Matrix::rotate(const Quat &q, CombineOp op)
 	}
 	return this;
 }
+// as rw's RwMatrixTranslate: the position is changed in place, without the multiply's
+// identity shortcut, and only the identity flag is cleared
 Matrix*
 Matrix::translate(const V3d *translation, CombineOp op)
 {
-	Matrix tmp;
-	Matrix trans = identMat;
-	trans.pos = *translation;
-	trans.flags &= ~IDENTITY;
 	switch(op){
 	case COMBINEREPLACE:
-		*this = trans;
+		this->setIdentity();
+		this->pos = *translation;
 		break;
 	case COMBINEPRECONCAT:
-		mult(&tmp, &trans, this);
-		*this = tmp;
+		this->pos.x += translation->x*this->right.x + (translation->y*this->up.x + translation->z*this->at.x);
+		this->pos.y += translation->x*this->right.y + (translation->y*this->up.y + translation->z*this->at.y);
+		this->pos.z += translation->x*this->right.z + (translation->y*this->up.z + translation->z*this->at.z);
 		break;
 	case COMBINEPOSTCONCAT:
-		mult(&tmp, this, &trans);
-		*this = tmp;
+		this->pos = add(this->pos, *translation);
 		break;
 	}
+	this->flags &= ~IDENTITY;
 	return this;
 }
 
+// as rw's RwMatrixScale: the rows or columns are scaled in place, and the matrix
+// is no longer flagged orthonormal or identity
 Matrix*
 Matrix::scale(const V3d *scale, CombineOp op)
 {
-	Matrix tmp;
-	Matrix scl = identMat;
-	scl.right.x = scale->x;
-	scl.up.y = scale->y;
-	scl.at.z = scale->z;
-	scl.flags &= ~IDENTITY;
 	switch(op){
 	case COMBINEREPLACE:
-		*this = scl;
+		this->setIdentity();
+		this->right.x = scale->x;
+		this->up.y = scale->y;
+		this->at.z = scale->z;
 		break;
 	case COMBINEPRECONCAT:
-		mult(&tmp, &scl, this);
-		*this = tmp;
+		this->right = rw::scale(this->right, scale->x);
+		this->up = rw::scale(this->up, scale->y);
+		this->at = rw::scale(this->at, scale->z);
 		break;
 	case COMBINEPOSTCONCAT:
-		mult(&tmp, this, &scl);
-		*this = tmp;
+		this->right.x *= scale->x;
+		this->right.y *= scale->y;
+		this->right.z *= scale->z;
+		this->up.x *= scale->x;
+		this->up.y *= scale->y;
+		this->up.z *= scale->z;
+		this->at.x *= scale->x;
+		this->at.y *= scale->y;
+		this->at.z *= scale->z;
+		this->pos.x *= scale->x;
+		this->pos.y *= scale->y;
+		this->pos.z *= scale->z;
 		break;
 	}
+	this->flags &= ~(TYPEORTHONORMAL|IDENTITY);
 	return this;
 }
 
@@ -591,7 +610,8 @@ Matrix::invertGeneral(Matrix *dst, const Matrix *src)
 	dst->pos.x = -(src->pos.x*dst->right.x + src->pos.y*dst->up.x + src->pos.z*dst->at.x);
 	dst->pos.y = -(src->pos.x*dst->right.y + src->pos.y*dst->up.y + src->pos.z*dst->at.y);
 	dst->pos.z = -(src->pos.x*dst->right.z + src->pos.y*dst->up.z + src->pos.z*dst->at.z);
-	dst->flags &= ~IDENTITY;
+	// as rw's MatrixInvertGeneric: no type flags, not the old ones of dst
+	dst->flags = 0;
 	return dst;
 }
 

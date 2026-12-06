@@ -217,6 +217,9 @@ createTexture(int32 width, int32 height, int32 numlevels, uint32 usage, uint32 f
 		d3d9Globals.numTextures++;
 	return tex;
 #else
+	// autogen mipmaps give 0 levels but level 0 still exists
+	if(numlevels == 0)
+		numlevels = 1;
 	int32 w = width;
 	int32 h = height;
 	int32 size = 0;

@@ -109,10 +109,16 @@ Animation::streamRead(Stream *stream)
 		return nil;
 	int32 typeID = stream->readI32();
 	AnimInterpolatorInfo *interpInfo = AnimInterpolatorInfo::find(typeID);
+	if(interpInfo == nil){
+		RWERROR((ERR_GENERAL, "unknown interpolator type"));
+		return nil;
+	}
 	int32 numFrames = stream->readI32();
 	int32 flags = stream->readI32();
 	float duration = stream->readF32();
 	anim = Animation::create(interpInfo, numFrames, flags, duration);
+	if(anim == nil)
+		return nil;
 	interpInfo->streamRead(stream, anim);
 	return anim;
 }

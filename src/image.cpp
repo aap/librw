@@ -431,7 +431,7 @@ flipDXT1(uint8 *dst, uint8 *src, uint32 width, uint32 height)
 			uint8 *s = src;
 			uint8 *d = dst;
 			for(x = 0; x < bw; x++){
-				flipBlock_half(dst, src);
+				flipBlock_half(d, s);
 				s += 8;
 				d += 8;
 			}

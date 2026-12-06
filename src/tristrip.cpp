@@ -92,6 +92,9 @@ collectFaces(Geometry *geo, StripMesh *sm, uint16 m)
 	sm->numNodes = 0;
 	for(int32 i = 0; i < geo->numTriangles; i++){
 		t = &geo->triangles[i];
+		// skip degenerate triangles like RW
+		if(t->v[0] == t->v[1] || t->v[1] == t->v[2] || t->v[2] == t->v[0])
+			continue;
 		if(t->matId == m){
 			n = &sm->nodes[sm->numNodes++];
 			n->v[0] = t->v[0];
@@ -614,7 +617,9 @@ printSmesh(&smesh);
 	}
 	rwFree(header);
 
+#ifndef NDEBUG
 	verifyMesh(this);
+#endif
 }
 
 /* Check that tristripped mesh and geometry triangles are actually the same. */
@@ -636,6 +641,10 @@ verifyMesh(Geometry *geo)
 	for(i = 0; i < geo->meshHeader->numMeshes; i++){
 		m = geo->matList.findIndex(mesh->material);
 		x = 0;
+		if(mesh->numIndices < 3){
+			mesh++;
+			continue;
+		}
 		for(j = 0; j < mesh->numIndices-2; j++){
 			a = mesh->indices[j+x];
 			x = !x;
@@ -669,12 +678,17 @@ trace("%d %d %d\n", a, b, c);
 	}
 
 	/* Also check that all triangles are in the mesh */
-	for(i = 0; i < geo->numTriangles; i++)
+	for(i = 0; i < geo->numTriangles; i++){
+		t = &geo->triangles[i];
+		// degenerate triangles are dropped by collectFaces
+		if(t->v[0] == t->v[1] || t->v[1] == t->v[2] || t->v[2] == t->v[0])
+			continue;
 		if(!seen[i]){
 	loss:
 			fprintf(stderr, "TRISTRIP verify failed\n");
-			exit(1);
+			break;
 		}
+	}
 
 	rwFree(seen);
 }

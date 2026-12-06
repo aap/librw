@@ -73,31 +73,45 @@ readTGA(const char *filename)
 	TGAHeader header;
 	Image *image;
 	int depth = 0, palDepth = 0;
+	uint8 *palette, *pixels;
+	uint8 (*color)[4];
 	uint32 length;
 	uint8 *data = getFileContents(filename, &length);
-	assert(data != nil);
+	if(data == nil)
+		return nil;
 	StreamMemory file;
 	file.open(data, length);
 	header.read(&file);
 
-	assert(header.imageType == 1 || header.imageType == 2);
-	file.seek(header.IDlen);
-	if(header.colorMapType){
-		assert(header.colorMapOrigin == 0);
+	// only uncompressed color mapped and true color are supported
+	if(header.width <= 0 || header.height <= 0)
+		goto lose;
+	file.seek((uint8)header.IDlen);
+	if(header.imageType == 1){
+		if(!header.colorMapType || header.colorMapOrigin != 0 ||
+		   header.colorMapLength <= 0 || header.colorMapLength > 256 ||
+		   header.depth != 8)
+			goto lose;
 		depth = (header.colorMapLength <= 16) ? 4 : 8;
 		palDepth = header.colorMapDepth;
-		assert(palDepth == 24 || palDepth == 32);
-	}else{
+		if(palDepth != 24 && palDepth != 32)
+			goto lose;
+	}else if(header.imageType == 2){
 		depth = header.depth;
-		assert(depth == 16 || depth == 24 || depth == 32);
-	}
+		if(depth != 16 && depth != 24 && depth != 32)
+			goto lose;
+		// skip a color map we don't need
+		if(header.colorMapType)
+			file.seek((uint16)header.colorMapLength*((header.colorMapDepth+7)/8));
+	}else
+		goto lose;
 
-	image = Image::create(header.width, header.height, depth);
+	// indices can be out of a short palette's range, compress later
+	image = Image::create(header.width, header.height, header.imageType == 1 ? 8 : depth);
 	image->allocate();
-	uint8 *palette = header.colorMapType ? image->palette : nil;
-	uint8 (*color)[4] = nil;
+	palette = header.imageType == 1 ? image->palette : nil;
 	if(palette){
-		int maxlen = depth == 4 ? 16 : 256;
+		int maxlen = 256;
 		color = (uint8(*)[4])palette;
 		int i;
 		for(i = 0; i < header.colorMapLength; i++){
@@ -114,7 +128,7 @@ readTGA(const char *filename)
 		}
 	}
 
-	uint8 *pixels = image->pixels;
+	pixels = image->pixels;
 	if(!(header.descriptor & 0x20))
 		pixels += (image->height-1)*image->stride;
 	for(int y = 0; y < image->height; y++){
@@ -146,10 +160,17 @@ readTGA(const char *filename)
 		pixels += (header.descriptor&0x20) ?
 		              image->stride : -image->stride;
 	}
+	if(depth == 4)
+		image->compressPalette();
 
 	file.close();
 	rwFree(data);
 	return image;
+
+lose:
+	file.close();
+	rwFree(data);
+	return nil;
 }
 
 void

@@ -102,8 +102,14 @@ realloc_managed(void *p, size_t sz, uint32 hint)
 		return nil;
 	}
 	p = (uint8*)origPtr + offset;
+	// new block may have different alignment, move data back to 16 bytes
+	uint8 *data = (uint8*)ALIGN16((uintptr)((uint8*)origPtr + sizeof(MemoryBlock)));
+	totalMemoryAllocated -= ((MemoryBlock*)((uint8*)p-sizeof(MemoryBlock)))->sz;
+	if(data != p){
+		memmove(data, p, sz);
+		p = data;
+	}
 	mem = (MemoryBlock*)((uint8*)p-sizeof(MemoryBlock));
-	totalMemoryAllocated -= mem->sz;
 	mem->sz = sz;
 	mem->hint = hint;
 	mem->origPtr = origPtr;

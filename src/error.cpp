@@ -40,8 +40,12 @@ dbgsprint(uint32 code, ...)
 
 	if(code & 0x80000000)
 		code &= ~0x80000000;
+	if(code >= nelem(errstrs)){
+		snprintf(strbuf, sizeof(strbuf), "Unknown error %u", code);
+		return strbuf;
+	}
 	va_start(ap, code);
-	vsprintf(strbuf, errstrs[code], ap);
+	vsnprintf(strbuf, sizeof(strbuf), errstrs[code], ap);
 	va_end(ap);
 	return strbuf;
 }

@@ -112,7 +112,7 @@ PluginList::streamWrite(Stream *stream, void *object)
 	writeChunkHeader(stream, ID_EXTENSION, size);
 	FORLIST(lnk, this->plugins){
 		Plugin *p = PLG(lnk);
-		if(p->getSize == nil ||
+		if(p->getSize == nil || p->write == nil ||
 		   (size = p->getSize(object, p->offset, p->size)) <= 0)
 			continue;
 		writeChunkHeader(stream, p->id, size);

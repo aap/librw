@@ -62,8 +62,15 @@ Frame::destroy(void)
 		this->removeChild();
 	if(this->object.privateFlags & Frame::HIERARCHYSYNC)
 		this->inDirtyList.remove();
-	for(Frame *f = this->child; f; f = f->next)
+	Frame *next;
+	for(Frame *f = this->child; f; f = next){
+		next = f->next;
 		f->object.parent = nil;
+		f->next = nil;
+		// orphaned children become roots, root must not point at us
+		f->setHierarchyRoot(f);
+		f->updateObjects();
+	}
 	rwFree(this);
 	numAllocated--;
 }
@@ -102,15 +109,15 @@ Frame::addChild(Frame *child, bool32 append)
 		this->child = child;
 	}
 	child->object.parent = this;
-	child->root = this->root;
-	for(c = child->child; c; c = c->next)
-		c->setHierarchyRoot(this);
+	// as rw's rwSetHierarchyRoot: the whole subtree gets the parent's root, not the parent
+	child->setHierarchyRoot(this->root);
 	// If the child was a root, remove from dirty list
 	if(child->object.privateFlags & Frame::HIERARCHYSYNC){
 		child->inDirtyList.remove();
 		child->object.privateFlags &= ~Frame::HIERARCHYSYNC;
 	}
-	this->updateObjects();
+	// as rw's RwFrameAddChild: the child's subtree is dirtied, not the parent's
+	child->updateObjects();
 	return this;
 }
 
@@ -175,14 +182,14 @@ syncLTMRecurse(Frame *frame, uint8 hierarchyFlags)
 {
 	for(; frame; frame = frame->next){
 		// If frame is dirty or any parent was dirty, update LTM
-		hierarchyFlags |= frame->object.privateFlags;
-		if(hierarchyFlags & Frame::SUBTREESYNCLTM){
+		uint8 accum = hierarchyFlags | frame->object.privateFlags;
+		if(accum & Frame::SUBTREESYNCLTM){
 			Matrix::mult(&frame->ltm, &frame->matrix,
 			             &frame->getParent()->ltm);
 			frame->object.privateFlags &= ~Frame::SUBTREESYNCLTM;
 		}
 		// And synch all children
-		syncLTMRecurse(frame->child, hierarchyFlags);
+		syncLTMRecurse(frame->child, accum);
 	}
 }
 
@@ -206,8 +213,8 @@ syncRecurse(Frame *frame, uint8 hierarchyFlags)
 {
 	for(; frame; frame = frame->next){
 		// If frame is dirty or any parent was dirty, update LTM
-		hierarchyFlags |= frame->object.privateFlags;
-		if(hierarchyFlags & Frame::SUBTREESYNCLTM)
+		uint8 accum = hierarchyFlags | frame->object.privateFlags;
+		if(accum & Frame::SUBTREESYNCLTM)
 			Matrix::mult(&frame->ltm, &frame->matrix,
 			             &frame->getParent()->ltm);
 		// Synch attached objects
@@ -215,7 +222,7 @@ syncRecurse(Frame *frame, uint8 hierarchyFlags)
 			ObjectWithFrame::fromFrame(lnk)->sync();
 		frame->object.privateFlags &= ~Frame::SUBTREESYNC;
 		// And synch all children
-		syncRecurse(frame->child, hierarchyFlags);
+		syncRecurse(frame->child, accum);
 	}
 }
 
@@ -393,6 +400,7 @@ FrameList_::streamRead(Stream *stream)
 		if(f == nil){
 			// TODO: clean up frames?
 			rwFree(this->frames);
+			this->frames = nil;
 			return nil;
 		}
 		f->matrix.right = buf.right;

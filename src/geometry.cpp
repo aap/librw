@@ -690,7 +690,13 @@ MorphTarget::calculateBoundingSphere(void) const
 	V3d min = {  1000000.0f,  1000000.0f,  1000000.0f };
 	V3d max = { -1000000.0f, -1000000.0f, -1000000.0f };
 	V3d *v = this->vertices;
-	for(int32 j = 0; j < this->parent->numVertices; j++){
+	int32 n = this->parent->numVertices;
+	if(n <= 0){
+		sphere.center.set(0.0f, 0.0f, 0.0f);
+		sphere.radius = 0.0f;
+		return sphere;
+	}
+	for(int32 j = 0; j < n; j++){
 		if(v->x > max.x) max.x = v->x;
 		if(v->x < min.x) min.x = v->x;
 		if(v->y > max.y) max.y = v->y;
@@ -700,8 +706,15 @@ MorphTarget::calculateBoundingSphere(void) const
 		v++;
 	}
 	sphere.center = scale(add(min, max), 1/2.0f);
-	max = sub(max, sphere.center);
-	sphere.radius = length(max);
+	// farthest vertex from bbox center, like RW
+	float32 maxRadSq = 0.0f;
+	v = this->vertices;
+	for(int32 j = 0; j < n; j++){
+		V3d d = sub(*v++, sphere.center);
+		float32 r = dot(d, d);
+		if(r > maxRadSq) maxRadSq = r;
+	}
+	sphere.radius = sqrtf(maxRadSq) * 1.001f;
 	return sphere;
 }
 

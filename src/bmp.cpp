@@ -71,13 +71,15 @@ Image*
 readBMP(const char *filename)
 {
 	ASSERTLITTLE;
-	Image *image;
+	Image *image = nil;
+	int rowbytes;
 	uint32 length;
 	uint8 *data;
 	StreamMemory file;
 	int i, x, y;
 
 	bool32 noalpha;
+	bool32 topdown;
 	int pad;
 
 	data = getFileContents(filename, &length);
@@ -113,7 +115,15 @@ readBMP(const char *filename)
 	if(dib.compression != 0)
 		goto lose;
 
-	image = Image::create(dib.width, dib.height, dib.depth);
+	// negative height means rows are stored top-down
+	topdown = dib.height < 0;
+	if(topdown)
+		dib.height = -dib.height;
+	if(dib.width <= 0 || dib.height == 0)
+		goto lose;
+
+	// 16 bit files are decoded to 32 bit like rw does
+	image = Image::create(dib.width, dib.height, dib.depth == 16 ? 32 : dib.depth);
 	image->allocate();
 
 
@@ -132,18 +142,20 @@ readBMP(const char *filename)
 
 	file.seek(bmp.offset, 0);
 
-	pad = image->width*image->bpp % 4;
+	rowbytes = (dib.width*dib.depth+7)/8;
+	pad = (4 - rowbytes%4) & 3;
 
 	uint8 *px, *line;
-	line = image->pixels + (image->height-1)*image->stride;
+	line = topdown ? image->pixels : image->pixels + (image->height-1)*image->stride;
 	for(y = 0; y < image->height; y++){
 		px = line;
 		for(x = 0; x < image->width; x++){
-			switch(image->depth){
+			switch(dib.depth){
 			case 4:
-				i = file.readU8();;
+				i = file.readU8();
 				px[x+0] = (i>>4)&0xF;
-				px[x+1] = i&0xF;
+				if(x+1 < image->width)
+					px[x+1] = i&0xF;
 				x++;
 				break;
 
@@ -152,9 +164,13 @@ readBMP(const char *filename)
 				break;
 
 			case 16:
-				// TODO: what format is this even? and what does Image expect?
-				px[x*2 + 0] = file.readU8();
-				px[x*2 + 1] = file.readU8();
+				// rgb565 like rw, opaque
+				i = file.readU8();
+				i |= file.readU8()<<8;
+				px[x*4 + 0] = (i>>8)&0xF8;
+				px[x*4 + 1] = (i>>3)&0xFC;
+				px[x*4 + 2] = (i<<3)&0xF8;
+				px[x*4 + 3] = 0xFF;
 				break;
 
 			case 24:
@@ -177,7 +193,7 @@ readBMP(const char *filename)
 			}
 		}
 
-		line -= image->stride;
+		line += topdown ? image->stride : -image->stride;
 		file.seek(pad);
 	}
 
@@ -187,6 +203,8 @@ readBMP(const char *filename)
 	return image;
 
 lose:
+	if(image)
+		image->destroy();
 	file.close();
 	rwFree(data);
 	return nil;
@@ -206,9 +224,9 @@ writeBMP(Image *image, const char *filename)
 
 	int32 pallen = image->depth > 8  ? 0 :
 	               image->depth == 4 ? 16 : 256;
-	int32 stride = image->width*image->depth/8;
 	int32 depth = image->depth == 32 ? 24 : image->depth;
-	stride = stride+3 & ~3;
+	int32 rowbytes = (image->width*depth+7)/8;
+	int32 stride = rowbytes+3 & ~3;
 
 	// File headers
 	BMPheader bmp;
@@ -247,7 +265,7 @@ writeBMP(Image *image, const char *filename)
 		for(int x = 0; x < image->width; x++){
 			switch(image->depth){
 			case 4:
-				file.writeU8((p[0]&0xF)<<4 | (p[1]&0xF));
+				file.writeU8((p[0]&0xF)<<4 | (x+1 < image->width ? p[1]&0xF : 0));
 				p += 2;
 				x++;
 				break;
@@ -272,7 +290,7 @@ writeBMP(Image *image, const char *filename)
 				p += 4;
 			}
 		}
-		n = (p-line) % 4;
+		n = stride - rowbytes;
 		while(n--)
 			file.writeU8(0);
 		line -= image->stride;
