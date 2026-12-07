@@ -75,7 +75,16 @@ TerminateRW(void)
 {
 	rw::Charset::close();
 
-	// TODO: delete all tex dicts
+	// Destroy the current tex dict and its textures while the
+	// device is still up. Driver plugins are destructed before
+	// the texture module, so leaving this to Engine::stop
+	// would free rasters after the driver is gone.
+	rw::TexDictionary *txd = rw::TexDictionary::getCurrent();
+	if(txd){
+		rw::TexDictionary::setCurrent(nil);
+		txd->destroy();
+	}
+
 	rw::Engine::stop();
 	rw::Engine::close();
 	rw::Engine::term();

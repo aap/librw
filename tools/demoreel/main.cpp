@@ -150,7 +150,7 @@ Terminate3D(void)
 
 	if(Scene.camera){
 		Scene.world->removeCamera(Scene.camera);
-		Scene.camera->destroy();
+		sk::CameraDestroy(Scene.camera);
 		Scene.camera = nil;
 	}
 	if(Scene.world){
@@ -158,6 +158,9 @@ Terminate3D(void)
 		Scene.world = nil;
 	}
 
+#ifndef RW_PS2
+	ImGui_ImplRW_Shutdown();
+#endif
 	sk::TerminateRW();
 }
 

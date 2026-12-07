@@ -820,6 +820,17 @@ rastest_renderTriangles(RWDEVICE::Im2DVertex *scrverts, int32 numVerts, uint16 *
 extern rw::Raster *testras;
 
 void
+termSoftras(void)
+{
+	if(testras){
+		testras->destroy();
+		testras = nil;
+	}
+	free(rs::canvas);
+	rs::canvas = nil;
+}
+
+void
 beginSoftras(void)
 {
 	Camera *cam = (Camera*)engine->currentCamera;
@@ -827,6 +838,7 @@ beginSoftras(void)
 	if(rs::canvas == nil ||
 	   cam->frameBuffer->width != rs::canvas->w ||
 	   cam->frameBuffer->height != rs::canvas->h){
+		termSoftras();
 		rs::canvas = rs::makecanvas(cam->frameBuffer->width, cam->frameBuffer->height);
 		testras = rw::Raster::create(rs::canvas->w, rs::canvas->h, 32, rw::Raster::C8888);
 	}

@@ -59,7 +59,7 @@ Terminate3D(void)
 	Im2DTerminate();
 
 	if(Camera){
-		Camera->destroy();
+		sk::CameraDestroy(Camera);
 		Camera = nil;
 	}
 

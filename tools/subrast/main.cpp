@@ -181,6 +181,7 @@ Terminate3D(void)
 		Charset = nil;
 	}
 
+	ImGui_ImplRW_Shutdown();
 	sk::TerminateRW();
 }
 

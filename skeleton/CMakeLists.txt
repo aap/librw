@@ -1,4 +1,6 @@
 add_library(librw_skeleton
+    camera.cpp
+    camera.h
     glfw.cpp
     sdl2.cpp
     sdl3.cpp
@@ -39,7 +41,7 @@ target_link_libraries(librw_skeleton
         librw
 )
 
-if (LIBRW_GL3_GFXLIB MATCHES "SDL[23]")
+if (LIBRW_GL3_GFXLIB MATCHES "SDL[23]" OR LIBRW_PLATFORM_VULKAN)
     target_compile_definitions(librw_skeleton PRIVATE SDL_MAIN_HANDLED)
 endif()
 
