@@ -890,8 +890,9 @@ createSwapchain(void)
 	if(vkGlobals.vsync)
 		builder.set_desired_present_mode(VK_PRESENT_MODE_FIFO_KHR);
 	else{
-		builder.set_desired_present_mode(VK_PRESENT_MODE_MAILBOX_KHR);
-		builder.add_fallback_present_mode(VK_PRESENT_MODE_IMMEDIATE_KHR);
+		// as gl's swap interval 0: mailbox is capped at the refresh rate in fullscreen on some drivers
+		builder.set_desired_present_mode(VK_PRESENT_MODE_IMMEDIATE_KHR);
+		builder.add_fallback_present_mode(VK_PRESENT_MODE_MAILBOX_KHR);
 		builder.add_fallback_present_mode(VK_PRESENT_MODE_FIFO_KHR);
 	}
 	auto ret = builder.build();
