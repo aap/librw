@@ -94,8 +94,67 @@ add_library(librw
     ps2/rwps2.h
     ps2/rwps2impl.h
     ps2/rwps2plg.h
+
+    vk/rwvk.h
+    vk/rwvkpipe.h
 )
 add_library(librw::librw ALIAS librw)
+
+if(LIBRW_PLATFORM_VULKAN)
+    target_sources(librw
+        PRIVATE
+            vk/vk.cpp
+            vk/vkdevice.cpp
+            vk/vkdevice.h
+            vk/vkimmed.cpp
+            vk/vkimmed.h
+            vk/vkmatfx.cpp
+            vk/vkmatfx.h
+            vk/vkpipe.cpp
+            vk/vkpipe.h
+            vk/vkraster.cpp
+            vk/vkraster.h
+            vk/vkrender.cpp
+            vk/vkshader.cpp
+            vk/vkshader.h
+            vk/vkskin.cpp
+            vk/vkskin.h
+            vk/vkstate.cpp
+            vk/vkstate.h
+            vk/vktarget.cpp
+            vk/vktarget.h
+    )
+
+    # volk, vk-bootstrap and vma need a newer c++ than librw
+    add_library(librw_vkdeps STATIC
+        vk/vkdeps.cpp
+        vk/volk/volk.c
+        vk/vk-bootstrap/src/VkBootstrap.cpp
+    )
+    set_target_properties(librw_vkdeps
+        PROPERTIES
+            CXX_STANDARD 17
+            CXX_STANDARD_REQUIRED ON
+    )
+    target_include_directories(librw_vkdeps
+        PUBLIC
+            "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/vk/Vulkan-Headers/include>"
+            "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/vk/volk>"
+            "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/vk/VulkanMemoryAllocator/include>"
+            "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/vk/vk-bootstrap/src>"
+    )
+    target_compile_definitions(librw_vkdeps
+        PUBLIC
+            VK_NO_PROTOTYPES
+    )
+    if(WIN32)
+        target_compile_definitions(librw_vkdeps PRIVATE VK_USE_PLATFORM_WIN32_KHR)
+    endif()
+
+    if(LIBRW_INSTALL)
+        install(TARGETS librw_vkdeps EXPORT librw-targets ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}")
+    endif()
+endif()
 
 target_include_directories(librw
     INTERFACE
@@ -147,6 +206,22 @@ set_target_properties(librw
         CXX_STANDARD_REQUIRED ON
         PREFIX ""
 )
+
+if(LIBRW_PLATFORM_VULKAN)
+    # vk-bootstrap's header needs c++17
+    set_target_properties(librw PROPERTIES CXX_STANDARD 17)
+    find_package(SDL3 CONFIG REQUIRED)
+    # pipeline warm-up compiles on threads
+    find_package(Threads REQUIRED)
+    target_compile_definitions(librw PUBLIC LIBRW_SDL3)
+    target_link_libraries(librw
+        PUBLIC
+            SDL3::SDL3
+        PRIVATE
+            librw_vkdeps
+            Threads::Threads
+    )
+endif()
 
 if(LIBRW_PLATFORM_GL3)
     if (LIBRW_GL3_GFXLIB STREQUAL "GLFW")
@@ -251,6 +326,12 @@ if(LIBRW_INSTALL)
             gl/rwgl3plg.h
             gl/rwgl3shader.h
         DESTINATION "${LIBRW_INSTALL_INCLUDEDIR}/src/gl"
+    )
+    install(
+        FILES
+            vk/rwvk.h
+            vk/rwvkpipe.h
+        DESTINATION "${LIBRW_INSTALL_INCLUDEDIR}/src/vk"
     )
 
     install(

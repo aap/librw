@@ -1,0 +1,12 @@
+[submodule "src/vk/Vulkan-Headers"]
+	path = src/vk/Vulkan-Headers
+	url = https://github.com/KhronosGroup/Vulkan-Headers.git
+[submodule "src/vk/volk"]
+	path = src/vk/volk
+	url = https://github.com/zeux/volk.git
+[submodule "src/vk/VulkanMemoryAllocator"]
+	path = src/vk/VulkanMemoryAllocator
+	url = https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator.git
+[submodule "src/vk/vk-bootstrap"]
+	path = src/vk/vk-bootstrap
+	url = https://github.com/charles-lunarg/vk-bootstrap.git

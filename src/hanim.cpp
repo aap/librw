@@ -18,6 +18,7 @@
 #include "d3d/rwd3d9.h"
 #include "gl/rwwdgl.h"
 #include "gl/rwgl3.h"
+#include "vk/rwvk.h"
 
 #define PLUGIN_ID ID_HANIM
 
