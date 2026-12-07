@@ -171,6 +171,7 @@ static RwStateCache rwStateCache;
 // vulkan state that is dynamic, set on the command buffer
 struct VkDynState {
 	VkCullModeFlags cullMode;
+	VkFrontFace frontFace;
 	VkBool32 depthTest;
 	VkBool32 depthWrite;
 	VkCompareOp depthCompare;
@@ -1247,6 +1248,7 @@ resetRenderState(void)
 
 	rwStateCache.cullmode = CULLNONE;
 	curDynState.cullMode = VK_CULL_MODE_NONE;
+	curDynState.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
 
 	rwStateCache.stencilenable = 0;
 	curDynState.stencilTest = VK_FALSE;
@@ -1280,11 +1282,14 @@ resetRenderState(void)
 }
 
 void
-setRenderTargetFormats(VkFormat color, VkFormat depth, uint32 samples)
+setRenderTargetFormats(VkFormat color, VkFormat depth, uint32 samples, bool bottomUp)
 {
 	curColorFormat = color;
 	curDepthFormat = depth;
 	curSamples = samples;
+	// the shaders flip y so the picture is gl's and its winding stays counter clockwise,
+	// targets stored bottom up like gl's flip it once more
+	curDynState.frontFace = bottomUp ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE;
 	// rendering (re)started, sampled rasters may have changed layout
 	texCheckDirty = 1;
 }
@@ -1425,9 +1430,10 @@ flushDynamicState(VkCommandBuffer cmd)
 	if(o->cullMode != c->cullMode){
 		o->cullMode = c->cullMode;
 		vkCmdSetCullMode(cmd, c->cullMode);
-		// set once per command buffer along with the cull mode
-		// the shaders flip y so the picture is gl's, its winding on screen stays counter clockwise
-		vkCmdSetFrontFace(cmd, VK_FRONT_FACE_COUNTER_CLOCKWISE);
+	}
+	if(o->frontFace != c->frontFace){
+		o->frontFace = c->frontFace;
+		vkCmdSetFrontFace(cmd, c->frontFace);
 	}
 	if(o->topology != c->topology){
 		o->topology = c->topology;

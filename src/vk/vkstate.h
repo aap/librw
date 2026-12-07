@@ -36,8 +36,8 @@ void *getRenderState(int32 state);
 void resetRenderState(void);
 
 // the formats of the attachments being rendered to, set by the targets on beginRendering
-// VK_FORMAT_UNDEFINED for none
-void setRenderTargetFormats(VkFormat color, VkFormat depth, uint32 samples);
+// VK_FORMAT_UNDEFINED for none, bottomUp for images stored with gl's row order
+void setRenderTargetFormats(VkFormat color, VkFormat depth, uint32 samples, bool bottomUp);
 void setFogPlanes(float32 start, float32 end);
 
 // pipelines

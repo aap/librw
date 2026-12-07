@@ -36,7 +36,8 @@ struct Target
 	VkFormat colorFormat;
 	VkFormat depthFormat;
 	VkExtent2D extent;
-	Rect rect;		// viewport in the target, top-down
+	Rect rect;		// viewport in the image's rows
+	bool bottomUp;	// camera textures keep gl's row order, row 0 is the bottom
 };
 
 static Target target;
@@ -136,6 +137,9 @@ getFramebufferRect(Raster *frameBuffer, VkExtent2D extent)
 		r.w = frameBuffer->width;
 		r.h = frameBuffer->height;
 	}
+	// gl's rows count from the bottom
+	if(frameBuffer->parent->type == Raster::CAMERATEXTURE)
+		r.y = frameBuffer->parent->height - r.y - r.h;
 	return r;
 }
 
@@ -185,18 +189,20 @@ setFrameBuffer(Camera *cam)
 		target.depthFormat = VK_FORMAT_UNDEFINED;
 	}
 	target.rect = getFramebufferRect(cam->frameBuffer, target.extent);
+	target.bottomUp = fb->type == Raster::CAMERATEXTURE;
 }
 
 static void
 setViewport(VkCommandBuffer cmd)
 {
 	Rect r = target.rect;
-	// the shaders turn gl's clip space into vulkan's
+	// the shaders turn gl's clip space into vulkan's,
+	// a negative height flips it back for bottom up images
 	VkViewport vp;
 	vp.x = (float)r.x;
-	vp.y = (float)r.y;
+	vp.y = (float)(target.bottomUp ? r.y + r.h : r.y);
 	vp.width = (float)r.w;
-	vp.height = (float)r.h;
+	vp.height = (float)(target.bottomUp ? -r.h : r.h);
 	vp.minDepth = 0.0f;
 	vp.maxDepth = 1.0f;
 	vkCmdSetViewport(cmd, 0, 1, &vp);
@@ -243,7 +249,7 @@ beginRendering(void)
 	info.renderArea.extent = target.extent;
 	info.layerCount = 1;
 	info.colorAttachmentCount = 1;
-	setRenderTargetFormats(target.colorFormat, target.depthFormat, target.samples);
+	setRenderTargetFormats(target.colorFormat, target.depthFormat, target.samples, target.bottomUp);
 	info.pColorAttachments = &color;
 	if(target.zb){
 		info.pDepthAttachment = &depth;
@@ -429,10 +435,11 @@ rasterRenderFast(Raster *raster, int32 x, int32 y)
 			blit.srcOffsets[1].y = h;
 			blit.srcOffsets[1].z = 1;
 			blit.dstSubresource = blit.srcSubresource;
+			// the swapchain is top down, the texture has gl's rows: flip into rows from the bottom
 			blit.dstOffsets[0].x = x;
-			blit.dstOffsets[0].y = y;
+			blit.dstOffsets[0].y = dst->height - y;
 			blit.dstOffsets[1].x = x + w;
-			blit.dstOffsets[1].y = y + h;
+			blit.dstOffsets[1].y = dst->height - y - h;
 			blit.dstOffsets[1].z = 1;
 			VkImage srcImage = getSwapchainImage();
 			vkCmdBlitImage(cmd, srcImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
@@ -487,6 +494,8 @@ readbackRaster(Raster *raster, uint8 *out)
 		oy = raster->offsetY;
 		w = raster->width;
 		h = raster->height;
+		if(fb->type == Raster::CAMERATEXTURE)
+			oy = fb->height - oy - h;
 	}
 
 	VkBufferCreateInfo bi = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
