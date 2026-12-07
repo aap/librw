@@ -1,4 +1,4 @@
-# compiles the vulkan shaders into spir-v C arrays (*.spv.inc)
+# compiles the vulkan shaders into spir-v C arrays (spv/*.spv.inc)
 # usage: python gen.py [path to glslangValidator]
 # an application shader (see vkshader.h), with this directory as include path:
 #   python gen.py <glslangValidator> -o out.spv.inc -n name src [-DDEFINE ...]
@@ -53,4 +53,4 @@ if len(sys.argv) > 2:
 	compile(name, rest[0], rest[1:], out)
 else:
 	for name, src, defs in variants:
-		compile(name, os.path.join(here, src), defs, os.path.join(here, name + ".spv.inc"))
+		compile(name, os.path.join(here, src), defs, os.path.join(here, "spv", name + ".spv.inc"))
