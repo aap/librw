@@ -5,7 +5,7 @@
 namespace rw {
 namespace vk {
 
-#define VK_MAX_FRAMES 2
+#define VK_MAX_FRAMES 3
 
 struct DisplayMode
 {
@@ -148,6 +148,8 @@ VkImageView getSwapchainView(void);
 VkImageLayout *getSwapchainLayout(void);
 uint32 getMaxSamples(void);
 void submitAndWait(void);
+// waits for the present thread and the gpu
+void deviceWaitIdle(void);
 
 // starts the frame's command buffer and gets a swapchain image if not done yet
 void beginFrame(void);

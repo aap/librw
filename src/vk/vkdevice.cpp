@@ -2,6 +2,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <assert.h>
+#include <thread>
+#include <mutex>
+#include <condition_variable>
 
 #include "../rwbase.h"
 #include "../rwerror.h"
@@ -611,6 +614,179 @@ destroyUploads(void)
 	vkGlobals.stagingData = nil;
 }
 
+/*
+ * Present thread
+ */
+
+// submit and present of a frame run on their own thread, which also acquires the image for the next frame.
+// queue access of both threads goes through queueLock
+
+struct PresentJob
+{
+	VkCommandBufferSubmitInfo cbi[2];
+	uint32 numCmds;
+	VkSemaphore waitSem;	// null if the frame waited on its acquire already
+	VkSemaphore renderSem;
+	VkFence fence;
+	uint32 imageIndex;
+	// image for the next frame
+	bool32 acquire;
+	VkFence nextFence;
+	VkSemaphore nextSem;
+};
+
+static std::mutex queueLock;
+static std::mutex presentLock;
+static std::condition_variable presentCond;
+static std::thread presentThread;
+static PresentJob presentJob;
+static bool32 presentQuit;
+static bool32 presentBusy;	// a job is queued or running
+static bool32 presentSubmitted;	// the job's submit is on the queue
+static bool32 presentAcquired;	// the job's acquire is done
+static bool32 presentStale;	// swapchain has to be made again
+static VkResult acquireResult;
+static VkResult presentResult;
+static uint32 acquiredIndex;
+
+static VkResult
+queueSubmit(const VkSubmitInfo2 *si, VkFence fence)
+{
+	std::lock_guard<std::mutex> l(queueLock);
+	return vkQueueSubmit2(vkGlobals.queue, 1, si, fence);
+}
+
+static void
+presentMain(void)
+{
+	std::unique_lock<std::mutex> l(presentLock);
+	for(;;){
+		presentCond.wait(l, []{ return presentBusy || presentQuit; });
+		if(!presentBusy)
+			return;
+		PresentJob job = presentJob;
+		l.unlock();
+
+		VkSemaphoreSubmitInfo wait = { VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO };
+		wait.semaphore = job.waitSem;
+		wait.stageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+		VkSemaphoreSubmitInfo signal = { VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO };
+		signal.semaphore = job.renderSem;
+		signal.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+		VkSubmitInfo2 si = { VK_STRUCTURE_TYPE_SUBMIT_INFO_2 };
+		si.waitSemaphoreInfoCount = job.waitSem ? 1 : 0;
+		si.pWaitSemaphoreInfos = &wait;
+		si.commandBufferInfoCount = job.numCmds;
+		si.pCommandBufferInfos = job.cbi;
+		si.signalSemaphoreInfoCount = 1;
+		si.pSignalSemaphoreInfos = &signal;
+		VKCHECK(queueSubmit(&si, job.fence));
+		l.lock();
+		presentSubmitted = 1;
+		l.unlock();
+		presentCond.notify_all();
+
+		// before the present, so the next frame can start recording while it runs
+		if(job.acquire){
+			uint32 index = 0;
+			vkWaitForFences(vkGlobals.device, 1, &job.nextFence, VK_TRUE, UINT64_MAX);
+			VkResult res = vkAcquireNextImageKHR(vkGlobals.device, vkGlobals.swapchain, UINT64_MAX,
+				job.nextSem, VK_NULL_HANDLE, &index);
+			l.lock();
+			acquireResult = res;
+			acquiredIndex = index;
+			presentAcquired = 1;
+			l.unlock();
+			presentCond.notify_all();
+		}
+
+		VkPresentInfoKHR pi = { VK_STRUCTURE_TYPE_PRESENT_INFO_KHR };
+		pi.waitSemaphoreCount = 1;
+		pi.pWaitSemaphores = &job.renderSem;
+		pi.swapchainCount = 1;
+		pi.pSwapchains = &vkGlobals.swapchain;
+		pi.pImageIndices = &job.imageIndex;
+		VkResult res;
+		{
+			std::lock_guard<std::mutex> q(queueLock);
+			res = vkQueuePresentKHR(vkGlobals.queue, &pi);
+		}
+
+		l.lock();
+		if(res == VK_ERROR_OUT_OF_DATE_KHR || res == VK_SUBOPTIMAL_KHR)
+			presentStale = 1;
+		else if(res != VK_SUCCESS)
+			presentResult = res;
+		presentBusy = 0;
+		presentCond.notify_all();
+	}
+}
+
+static void
+waitPresent(void)
+{
+	std::unique_lock<std::mutex> l(presentLock);
+	presentCond.wait(l, []{ return !presentBusy; });
+}
+
+static void
+waitPresentSubmit(void)
+{
+	std::unique_lock<std::mutex> l(presentLock);
+	presentCond.wait(l, []{ return !presentBusy || presentSubmitted; });
+}
+
+// waits for the image the last job acquired, 0 if there is none
+static bool32
+takeAcquired(void)
+{
+	std::unique_lock<std::mutex> l(presentLock);
+	presentCond.wait(l, []{ return !presentBusy || presentAcquired; });
+	if(!presentAcquired)
+		return 0;
+	presentAcquired = 0;
+	VkResult res = acquireResult;
+	if(res == VK_SUCCESS || res == VK_SUBOPTIMAL_KHR){
+		vkGlobals.imageIndex = acquiredIndex;
+		return 1;
+	}
+	if(res != VK_ERROR_OUT_OF_DATE_KHR)
+		checkResult(res, "vkAcquireNextImageKHR");
+	return 0;
+}
+
+static void
+startPresentThread(void)
+{
+	presentQuit = 0;
+	presentBusy = 0;
+	presentAcquired = 0;
+	presentStale = 0;
+	presentResult = VK_SUCCESS;
+	presentThread = std::thread(presentMain);
+}
+
+static void
+stopPresentThread(void)
+{
+	if(!presentThread.joinable())
+		return;
+	{
+		std::lock_guard<std::mutex> l(presentLock);
+		presentQuit = 1;
+	}
+	presentCond.notify_all();
+	presentThread.join();
+}
+
+void
+deviceWaitIdle(void)
+{
+	waitPresent();
+	std::lock_guard<std::mutex> q(queueLock);
+	vkDeviceWaitIdle(vkGlobals.device);
+}
+
 // the command buffer that goes before the frame's in its submit, if anything was queued
 static uint32
 recordUploads(VkFrame *f, VkCommandBufferSubmitInfo *cbi)
@@ -654,7 +830,9 @@ endOneTimeCmd(VkCommandBuffer cmd)
 	VkSubmitInfo2 si = { VK_STRUCTURE_TYPE_SUBMIT_INFO_2 };
 	si.commandBufferInfoCount = 1;
 	si.pCommandBufferInfos = &cbi;
-	VKCHECK(vkQueueSubmit2(vkGlobals.queue, 1, &si, vkGlobals.oneTimeFence));
+	// the last frame has to be on the queue before this
+	waitPresentSubmit();
+	VKCHECK(queueSubmit(&si, vkGlobals.oneTimeFence));
 	// the fence also covers everything submitted before
 	vkWaitForFences(vkGlobals.device, 1, &vkGlobals.oneTimeFence, VK_TRUE, UINT64_MAX);
 	vkResetFences(vkGlobals.device, 1, &vkGlobals.oneTimeFence);
@@ -882,7 +1060,7 @@ updateMsaa(void)
 	                    vkGlobals.msaaExtent.height == vkGlobals.extent.height))
 		return;
 
-	vkDeviceWaitIdle(vkGlobals.device);
+	deviceWaitIdle();
 	destroyMsaa();
 	if(samples == 1)
 		return;
@@ -938,7 +1116,7 @@ setMinimized(bool32 minimized)
 			return;
 		vkGlobals.minimized = 1;
 	}else{
-		vkDeviceWaitIdle(vkGlobals.device);
+		deviceWaitIdle();
 		destroyStandin();
 		vkGlobals.minimized = 0;
 	}
@@ -950,7 +1128,7 @@ recreateSwapchain(void)
 {
 	if(!windowHasPixels())
 		return 0;
-	vkDeviceWaitIdle(vkGlobals.device);
+	deviceWaitIdle();
 	return createSwapchain();
 }
 
@@ -960,26 +1138,56 @@ beginFrame(void)
 	if(vkGlobals.frameStarted)
 		return;
 
+	VkFrame *f = &vkGlobals.frames[vkGlobals.frame];
+	// the present thread usually got the image already
+	bool32 acquired = takeAcquired();
+	bool32 stale;
+	VkResult presentRes;
+	{
+		std::lock_guard<std::mutex> l(presentLock);
+		stale = presentStale;
+		presentRes = presentResult;
+		presentResult = VK_SUCCESS;
+	}
+	if(presentRes != VK_SUCCESS)
+		checkResult(presentRes, "vkQueuePresentKHR");
+
 	int w, h;
 	getSurfaceSize(&w, &h);
-	if(w == 0 || h == 0)
-		setMinimized(1);
-	else{
-		if(vkGlobals.minimized){
-			setMinimized(0);
+	if(w == 0 || h == 0 || vkGlobals.minimized || stale ||
+	   (uint32)w != vkGlobals.extent.width || (uint32)h != vkGlobals.extent.height){
+		waitPresent();
+		if(acquired){
+			// the image goes with the old swapchain, its semaphore still has to be waited on
+			VkSemaphoreSubmitInfo wait = { VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO };
+			wait.semaphore = f->acquireSem;
+			wait.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+			VkSubmitInfo2 si = { VK_STRUCTURE_TYPE_SUBMIT_INFO_2 };
+			si.waitSemaphoreInfoCount = 1;
+			si.pWaitSemaphoreInfos = &wait;
+			VKCHECK(queueSubmit(&si, VK_NULL_HANDLE));
+			deviceWaitIdle();
+			acquired = 0;
+		}
+		presentStale = 0;
+		if(w == 0 || h == 0)
+			setMinimized(1);
+		else{
+			if(vkGlobals.minimized)
+				setMinimized(0);
 			recreateSwapchain();
-		}else if((uint32)w != vkGlobals.extent.width || (uint32)h != vkGlobals.extent.height)
-			recreateSwapchain();
+		}
 	}
 	updateMsaa();
 
-	VkFrame *f = &vkGlobals.frames[vkGlobals.frame];
 	vkWaitForFences(vkGlobals.device, 1, &f->fence, VK_TRUE, UINT64_MAX);
 	retireStaging(f->stagingEnd);
 	// all that was deferred while the frame was in flight, new ones wait
 	runDeferred(f, f->numDeferred);
 
-	while(!vkGlobals.minimized){
+	if(!acquired)
+		waitPresent();
+	while(!acquired && !vkGlobals.minimized){
 		VkResult res = vkAcquireNextImageKHR(vkGlobals.device, vkGlobals.swapchain, UINT64_MAX,
 			f->acquireSem, VK_NULL_HANDLE, &vkGlobals.imageIndex);
 		if(res == VK_SUCCESS || res == VK_SUBOPTIMAL_KHR)
@@ -1052,7 +1260,9 @@ submitAndWait(void)
 	si.pWaitSemaphoreInfos = &wait;
 	si.commandBufferInfoCount = n+1;
 	si.pCommandBufferInfos = cbi;
-	VKCHECK(vkQueueSubmit2(vkGlobals.queue, 1, &si, f->fence));
+	// the last frame has to be on the queue before this
+	waitPresentSubmit();
+	VKCHECK(queueSubmit(&si, f->fence));
 	vkGlobals.acquireWaited = 1;
 	vkWaitForFences(vkGlobals.device, 1, &f->fence, VK_TRUE, UINT64_MAX);
 	vkResetFences(vkGlobals.device, 1, &f->fence);
@@ -1087,7 +1297,7 @@ showRaster(Raster *raster, uint32 flags)
 		VkSubmitInfo2 si = { VK_STRUCTURE_TYPE_SUBMIT_INFO_2 };
 		si.commandBufferInfoCount = n+1;
 		si.pCommandBufferInfos = cbi;
-		VKCHECK(vkQueueSubmit2(vkGlobals.queue, 1, &si, f->fence));
+		VKCHECK(queueSubmit(&si, f->fence));
 		vkGlobals.cmd = VK_NULL_HANDLE;
 		vkGlobals.frameStarted = 0;
 		vkGlobals.frame = (vkGlobals.frame+1) % vkGlobals.numFrames;
@@ -1103,44 +1313,36 @@ showRaster(Raster *raster, uint32 flags)
 	vkGlobals.imageLayouts[vkGlobals.imageIndex] = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
 	vkEndCommandBuffer(f->cmd);
 
-	VkSemaphore renderSem = vkGlobals.renderSems[vkGlobals.imageIndex];
-	VkSemaphoreSubmitInfo wait = { VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO };
-	wait.semaphore = f->acquireSem;
-	wait.stageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_2_TRANSFER_BIT;
-	VkSemaphoreSubmitInfo signal = { VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO };
-	signal.semaphore = renderSem;
-	signal.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-	VkCommandBufferSubmitInfo cbi[2];
-	uint32 n = recordUploads(f, &cbi[0]);
-	cbi[n] = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO };
-	cbi[n].commandBuffer = f->cmd;
-	VkSubmitInfo2 si = { VK_STRUCTURE_TYPE_SUBMIT_INFO_2 };
-	si.waitSemaphoreInfoCount = vkGlobals.acquireWaited ? 0 : 1;
-	si.pWaitSemaphoreInfos = &wait;
-	si.commandBufferInfoCount = n+1;
-	si.pCommandBufferInfos = cbi;
-	si.signalSemaphoreInfoCount = 1;
-	si.pSignalSemaphoreInfos = &signal;
-	VKCHECK(vkQueueSubmit2(vkGlobals.queue, 1, &si, f->fence));
-
-	VkPresentInfoKHR pi = { VK_STRUCTURE_TYPE_PRESENT_INFO_KHR };
-	pi.waitSemaphoreCount = 1;
-	pi.pWaitSemaphores = &renderSem;
-	pi.swapchainCount = 1;
-	pi.pSwapchains = &vkGlobals.swapchain;
-	pi.pImageIndices = &vkGlobals.imageIndex;
-	VkResult res = vkQueuePresentKHR(vkGlobals.queue, &pi);
+	// one job at a time, the last present is normally done by now
+	waitPresent();
+	int next = (vkGlobals.frame+1) % vkGlobals.numFrames;
+	PresentJob *j = &presentJob;
+	j->numCmds = recordUploads(f, &j->cbi[0]);
+	j->cbi[j->numCmds] = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO };
+	j->cbi[j->numCmds].commandBuffer = f->cmd;
+	j->numCmds++;
+	j->waitSem = vkGlobals.acquireWaited ? VK_NULL_HANDLE : f->acquireSem;
+	j->renderSem = vkGlobals.renderSems[vkGlobals.imageIndex];
+	j->fence = f->fence;
+	j->imageIndex = vkGlobals.imageIndex;
+	// a new present mode needs a new swapchain, nothing to acquire from the old one
+	j->acquire = vsync == vkGlobals.vsync;
+	j->nextFence = vkGlobals.frames[next].fence;
+	j->nextSem = vkGlobals.frames[next].acquireSem;
+	{
+		std::lock_guard<std::mutex> l(presentLock);
+		presentBusy = 1;
+		presentSubmitted = 0;
+		presentAcquired = 0;
+		if(!j->acquire)
+			presentStale = 1;
+	}
+	presentCond.notify_all();
+	vkGlobals.vsync = vsync;
 
 	vkGlobals.cmd = VK_NULL_HANDLE;
 	vkGlobals.frameStarted = 0;
-	vkGlobals.frame = (vkGlobals.frame+1) % vkGlobals.numFrames;
-
-	if(res == VK_ERROR_OUT_OF_DATE_KHR || res == VK_SUBOPTIMAL_KHR || vsync != vkGlobals.vsync){
-		vkGlobals.vsync = vsync;
-		if(!recreateSwapchain())
-			setMinimized(1);
-	}else
-		checkResult(res, "vkQueuePresentKHR");
+	vkGlobals.frame = next;
 }
 
 /*
@@ -1442,6 +1644,7 @@ startVulkan(void)
 	vkGlobals.vsync = 1;
 	if(!createSwapchain())
 		return 0;
+	startPresentThread();
 	vkGlobals.presentWidth = 0;
 	vkGlobals.presentHeight = 0;
 	vkGlobals.presentOffX = 0;
@@ -1453,7 +1656,8 @@ static int
 stopVulkan(void)
 {
 	int i;
-	vkDeviceWaitIdle(vkGlobals.device);
+	stopPresentThread();
+	deviceWaitIdle();
 	// defers its semaphores, the loop below runs them
 	destroySwapchainResources();
 	destroyStandin();
@@ -1509,14 +1713,14 @@ static int
 termVulkan(void)
 {
 	// everything is destroyed through the deferred lists
-	vkDeviceWaitIdle(vkGlobals.device);
+	deviceWaitIdle();
 	for(int i = 0; i < vkGlobals.numFrames; i++)
 		runDeferred(&vkGlobals.frames[i], allDeferred);
 	closeIm3D();
 	closeIm2D();
 	closeState();
 	closeShaders();
-	vkDeviceWaitIdle(vkGlobals.device);
+	deviceWaitIdle();
 	for(int i = 0; i < vkGlobals.numFrames; i++)
 		runDeferred(&vkGlobals.frames[i], allDeferred);
 	return 1;
