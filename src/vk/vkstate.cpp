@@ -1426,8 +1426,8 @@ flushDynamicState(VkCommandBuffer cmd)
 		o->cullMode = c->cullMode;
 		vkCmdSetCullMode(cmd, c->cullMode);
 		// set once per command buffer along with the cull mode
-		// the shaders flip y, that turns gl's counter clockwise around
-		vkCmdSetFrontFace(cmd, VK_FRONT_FACE_CLOCKWISE);
+		// the shaders flip y so the picture is gl's, its winding on screen stays counter clockwise
+		vkCmdSetFrontFace(cmd, VK_FRONT_FACE_COUNTER_CLOCKWISE);
 	}
 	if(o->topology != c->topology){
 		o->topology = c->topology;
