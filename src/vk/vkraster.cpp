@@ -614,16 +614,26 @@ rasterLock(Raster *raster, int32 level, int32 lockMode)
 		raster->originalStride = raster->stride;
 		raster->width = vkGlobals.extent.width;
 		raster->height = vkGlobals.extent.height;
-		raster->stride = raster->width*4;
-		natras->bpp = 4;
+		// rgb as gl3's glReadPixels
+		raster->stride = raster->width*3;
+		natras->bpp = 3;
 		allocSz = raster->height*raster->stride;
-		uint8 *rows = (uint8*)rwMalloc(allocSz, MEMDUR_EVENT | ID_DRIVER);
+		uint8 *rows = (uint8*)rwMalloc(raster->height*raster->width*4, MEMDUR_EVENT | ID_DRIVER);
 		px = (uint8*)rwMalloc(allocSz, MEMDUR_EVENT | ID_DRIVER);
 		if(!readbackRaster(raster, rows))
-			memset(rows, 0, allocSz);
+			memset(rows, 0, raster->height*raster->width*4);
 		// bottom row first, as gl3 has it
-		for(i = 0; i < raster->height; i++)
-			memcpy(px + i*raster->stride, rows + (raster->height-1-i)*raster->stride, raster->stride);
+		for(i = 0; i < raster->height; i++){
+			uint8 *src = rows + (raster->height-1-i)*raster->width*4;
+			uint8 *dst = px + i*raster->stride;
+			for(int32 x = 0; x < raster->width; x++){
+				dst[0] = src[0];
+				dst[1] = src[1];
+				dst[2] = src[2];
+				src += 4;
+				dst += 3;
+			}
+		}
 		rwFree(rows);
 		assert(raster->pixels == nil);
 		raster->pixels = px;
