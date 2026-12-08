@@ -540,6 +540,7 @@ rasterLock(Raster *raster, int32 level, int32 lockMode)
 	VkRaster *natras = GETVKRASTEREXT(raster);
 	uint8 *px;
 	uint32 allocSz;
+	bool32 fetch;
 	int i;
 
 	assert(raster->privateFlags == 0);
@@ -562,8 +563,8 @@ rasterLock(Raster *raster, int32 level, int32 lockMode)
 		allocSz = getLevelSize(raster, level);
 		assert(raster->pixels == nil);
 		natras->lockBuf = VK_NULL_HANDLE;
-		if((lockMode & Raster::LOCKREAD || !(lockMode & Raster::LOCKNOFETCH)) &&
-		   natras->image != VK_NULL_HANDLE && natras->layout != VK_IMAGE_LAYOUT_UNDEFINED)
+		fetch = lockMode & Raster::LOCKREAD || !(lockMode & Raster::LOCKNOFETCH);
+		if(fetch && natras->image != VK_NULL_HANDLE && natras->layout != VK_IMAGE_LAYOUT_UNDEFINED)
 			px = nil;
 		else if(lockMode & Raster::LOCKWRITE && raster->type != Raster::CAMERATEXTURE &&
 		        natras->image != VK_NULL_HANDLE)
@@ -578,10 +579,16 @@ rasterLock(Raster *raster, int32 level, int32 lockMode)
 		}
 		natras->lockBuf = VK_NULL_HANDLE;
 		px = (uint8*)rwMalloc(allocSz, MEMDUR_EVENT | ID_DRIVER);
+		if(px == nil){
+			RWERROR((ERR_ALLOC, allocSz));
+			raster->width = raster->originalWidth;
+			raster->height = raster->originalHeight;
+			raster->stride = raster->originalStride;
+			return nil;
+		}
 		raster->pixels = px;
 
-		if((lockMode & Raster::LOCKREAD || !(lockMode & Raster::LOCKNOFETCH)) &&
-		   natras->image != VK_NULL_HANDLE && natras->layout != VK_IMAGE_LAYOUT_UNDEFINED){
+		if(fetch && natras->image != VK_NULL_HANDLE && natras->layout != VK_IMAGE_LAYOUT_UNDEFINED){
 			Staging s;
 			if(createStaging(&s, allocSz, true)){
 				// the frame may have drawn to it or moved its layout, finish that first
@@ -599,7 +606,9 @@ rasterLock(Raster *raster, int32 level, int32 lockMode)
 				destroyStaging(&s);
 			}else
 				memset(px, 0, allocSz);
-		}
+		}else if(fetch)
+			// never written, nothing to read back
+			memset(px, 0, allocSz);
 
 		raster->privateFlags = lockMode;
 		break;
@@ -620,6 +629,15 @@ rasterLock(Raster *raster, int32 level, int32 lockMode)
 		allocSz = raster->height*raster->stride;
 		uint8 *rows = (uint8*)rwMalloc(raster->height*raster->width*4, MEMDUR_EVENT | ID_DRIVER);
 		px = (uint8*)rwMalloc(allocSz, MEMDUR_EVENT | ID_DRIVER);
+		if(rows == nil || px == nil){
+			RWERROR((ERR_ALLOC, allocSz));
+			rwFree(rows);
+			rwFree(px);
+			raster->width = raster->originalWidth;
+			raster->height = raster->originalHeight;
+			raster->stride = raster->originalStride;
+			return nil;
+		}
 		if(!readbackRaster(raster, rows))
 			memset(rows, 0, raster->height*raster->width*4);
 		// bottom row first, as gl3 has it
@@ -849,9 +867,15 @@ rasterFromImage(Raster *raster, Image *image)
 
 	bool unlock = false;
 	if(raster->pixels == nil){
-		raster->lock(0, Raster::LOCKWRITE|Raster::LOCKNOFETCH);
+		if(raster->lock(0, Raster::LOCKWRITE|Raster::LOCKNOFETCH) == nil){
+			if(truecolimg)
+				truecolimg->destroy();
+			return 0;
+		}
 		unlock = true;
-	}
+	}else
+		// locked by the caller, its unlock has to upload what we write
+		raster->privateFlags |= Raster::LOCKWRITE;
 
 	uint8 *pixels = raster->pixels;
 	assert(pixels);
@@ -1115,15 +1139,37 @@ readNativeTexture(Stream *stream)
 	uint8 *data;
 	for(int32 i = 0; i < numLevels; i++){
 		size = stream->readU32();
+		// more levels than the raster has
+		if(i >= raster->getNumLevels()){
+			stream->seek(size);
+			continue;
+		}
 		data = raster->lock(i, Raster::LOCKWRITE|Raster::LOCKNOFETCH);
+		if(data == nil){
+			tex->destroy();
+			return nil;
+		}
+		bool32 ok;
 		if(convert && (format & 0xF00) != Raster::C8888){
-			uint8 *tmp = rwNewT(uint8, size, MEMDUR_FUNCTION | ID_DRIVER);
-			stream->read8(tmp, size);
-			convertGl3Level(data, tmp, raster->width*raster->height, format);
-			rwFree(tmp);
-		}else
-			stream->read8(data, size);
+			int32 numPixels = raster->width*raster->height;
+			ok = size == (uint32)numPixels*((format & 0xF00) == Raster::C888 ? 3 : 2);
+			if(ok){
+				uint8 *tmp = rwNewT(uint8, size, MEMDUR_FUNCTION | ID_DRIVER);
+				stream->read8(tmp, size);
+				convertGl3Level(data, tmp, numPixels, format);
+				rwFree(tmp);
+			}
+		}else{
+			ok = size == getLevelSize(raster, i);
+			if(ok)
+				stream->read8(data, size);
+		}
 		raster->unlock(i);
+		if(!ok){
+			RWERROR((ERR_INVRASTER));
+			tex->destroy();
+			return nil;
+		}
 	}
 	return tex;
 }
@@ -1171,6 +1217,14 @@ writeNativeTexture(Texture *tex, Stream *stream)
 		size = getLevelSize(raster, i);
 		stream->writeU32(size);
 		data = raster->lock(i, Raster::LOCKREAD);
+		if(data == nil){
+			// the chunk size is written already, keep the stream readable
+			static uint8 zero[256];
+			for(; size > sizeof(zero); size -= sizeof(zero))
+				stream->write8(zero, sizeof(zero));
+			stream->write8(zero, size);
+			continue;
+		}
 		stream->write8(data, size);
 		raster->unlock(i);
 	}
