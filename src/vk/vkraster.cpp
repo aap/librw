@@ -891,9 +891,23 @@ rasterToImage(Raster *raster)
 
 	VkRaster *natras = GETVKRASTEREXT(raster);
 	if(natras->isCompressed){
-		// TODO
-		RWERROR((ERR_INVRASTER));
-		return nil;
+		bool unlock = false;
+		if(raster->pixels == nil){
+			if(raster->lock(0, Raster::LOCKREAD) == nil)
+				return nil;
+			unlock = true;
+		}
+		// the blocks cover at least 4x4
+		image = Image::create(raster->width < 4 ? 4 : raster->width, raster->height < 4 ? 4 : raster->height, 32);
+		image->allocate();
+		image->setPixelsDXT(natras->dxt, raster->pixels);
+		if(natras->dxt == 1 && !natras->hasAlpha)
+			image->removeMask();
+		image->width = raster->width;
+		image->height = raster->height;
+		if(unlock)
+			raster->unlock(0);
+		return image;
 	}
 
 	void (*conv)(uint8 *out, uint8 *in) = nil;
