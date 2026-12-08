@@ -1945,7 +1945,6 @@ startVulkan(void)
 	f13.dynamicRendering = VK_TRUE;
 	f13.synchronization2 = VK_TRUE;
 	f13.shaderDemoteToHelperInvocation = VK_TRUE;
-	f13.pipelineCreationCacheControl = VK_TRUE;
 	VkPhysicalDeviceFeatures f10 = {};
 	f10.samplerAnisotropy = VK_TRUE;
 	vkb::PhysicalDeviceSelector sel(inst);

@@ -56,7 +56,6 @@ struct VertexLayout
 };
 void hashVertexLayout(VertexLayout *layout);
 bool32 setVertexLayoutCached(const VertexLayout *layout);	// false if already current
-void warmUpShader(int shader, uint64 hash);	// makes the pipelines the keys file has for a new shader
 void bindPipeline(int shader);	// builds key from rw render states + current target formats, binds
 
 // uniforms, the ones for render cbs are in rwvkpipe.h

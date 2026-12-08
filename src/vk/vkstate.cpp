@@ -2,12 +2,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <assert.h>
-#include <thread>
-#include <atomic>
-#include <system_error>
-#ifdef _WIN32
-#include <windows.h>
-#endif
 
 #include "../rwbase.h"
 #include "../rwerror.h"
@@ -34,13 +28,6 @@ namespace vk {
 int32   alphaFunc;
 float32 alphaRef;
 
-#define PIPELINE_CACHE_FILE "vkpipeline.cache"
-#define PIPELINE_CACHE_TMP "vkpipeline.cache.tmp"
-#define PIPELINE_KEYS_FILE "vkpipeline.keys"
-#define PIPELINE_KEYS_TMP "vkpipeline.keys.tmp"
-#define PIPELINE_KEYS_MAGIC 0x53504B56	// "VKPS"
-#define PIPELINE_KEYS_VERSION 3
-#define PIPELINE_SAVE_FRAMES 600	// save a changed cache at most this often
 #define UNIFORM_RING_SIZE (16*1024*1024)	// initial size per frame, grows
 #define SETS_PER_POOL 4096
 #define PIPELINE_MAP_SIZE 8192	// 4096 pipelines before it grows
@@ -211,30 +198,14 @@ static int curNumBindings, curNumAttribs;
 static uint64 curLayoutHash;
 static bool32 vertexInputDirty;	// for vkCmdSetVertexInputEXT
 
-// a pipeline as it goes into the keys file, with the layout unless it's dynamic
+// what a pipeline is made from, with the layout unless it's dynamic
 struct PipelineRecord {
-	PipelineKey key;	// shader is set from shaderHash when read
-	uint64 shaderHash;
+	PipelineKey key;
 	int32 numBindings;
 	int32 numAttribs;
 	VkVertexInputBindingDescription bindings[MAX_VTX_BINDINGS];
 	VkVertexInputAttributeDescription attribs[MAX_VTX_ATTRIBS];
 };
-
-struct PipelineKeysHeader {
-	uint32 magic;
-	uint32 version;
-	uint32 vendorID;
-	uint32 deviceID;
-	uint32 vertexInputDynamic;
-	uint32 recordSize;
-};
-static FILE *keysFile;	// new pipelines are appended
-// records of application shaders that aren't created yet
-static PipelineRecord *pendingRecs;
-static int32 numPendingRecs;
-static bool32 cacheDirty;
-static uint32 framesSinceSave;
 
 // what is bound on the current command buffer
 static VkCommandBuffer lastCmd;
@@ -342,7 +313,7 @@ growPipelineMap(void)
  */
 
 static VkResult
-createPipeline(const PipelineRecord *rec, VkPipelineCreateFlags flags, VkPipeline *pipeline)
+createPipeline(const PipelineRecord *rec, VkPipeline *pipeline)
 {
 	const PipelineKey *key = &rec->key;
 	VkShaderModule vs, fs;
@@ -443,7 +414,6 @@ createPipeline(const PipelineRecord *rec, VkPipelineCreateFlags flags, VkPipelin
 	VkGraphicsPipelineCreateInfo info = {};
 	info.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
 	info.pNext = &rendering;
-	info.flags = flags;
 	info.stageCount = 2;
 	info.pStages = stages;
 	info.pVertexInputState = vkGlobals.vertexInputDynamic ? nil : &vertexInput;
@@ -467,9 +437,8 @@ getPipeline(const PipelineKey *key)
 		growPipelineMap();
 	PipelineEntry *e = findPipelineEntry(key);
 	if(e->pipeline == VK_NULL_HANDLE){
-		static PipelineRecord rec;	// pad stays zero for the keys file
+		static PipelineRecord rec;
 		rec.key = *key;
-		rec.shaderHash = getShaderHash(key->shader);
 		rec.numBindings = 0;
 		rec.numAttribs = 0;
 		if(!vkGlobals.vertexInputDynamic){
@@ -479,18 +448,13 @@ getPipeline(const PipelineKey *key)
 			memcpy(rec.attribs, curAttribs, curNumAttribs*sizeof(*curAttribs));
 		}
 		VkPipeline p;
-		if(createPipeline(&rec, 0, &p) != VK_SUCCESS){
+		if(createPipeline(&rec, &p) != VK_SUCCESS){
 			RWERROR((ERR_GENERAL, "vkCreateGraphicsPipelines failed"));
 			return VK_NULL_HANDLE;
 		}
 		e->key = *key;
 		e->pipeline = p;
 		numPipelines++;
-		cacheDirty = 1;
-		if(keysFile){
-			fwrite(&rec, sizeof(rec), 1, keysFile);
-			fflush(keysFile);
-		}
 	}
 	return e->pipeline;
 }
@@ -508,265 +472,16 @@ destroyPipelines(void)
 }
 
 /*
- * warm-up from the keys of earlier runs
- * pipelines the cache has are made right away, the rest compile on all cores
- */
-
-// rename that replaces an existing file, windows' rename doesn't
-static bool32
-replaceFile(const char *from, const char *to)
-{
-#ifdef _WIN32
-	wchar_t wfrom[MAX_PATH], wto[MAX_PATH];
-	if(MultiByteToWideChar(CP_UTF8, 0, from, -1, wfrom, MAX_PATH) == 0 ||
-	   MultiByteToWideChar(CP_UTF8, 0, to, -1, wto, MAX_PATH) == 0)
-		return 0;
-	return MoveFileExW(wfrom, wto, MOVEFILE_REPLACE_EXISTING) != 0;
-#else
-	return rename(from, to) == 0;
-#endif
-}
-
-static bool32
-validRecord(const PipelineRecord *rec)
-{
-	const PipelineKey *k = &rec->key;
-	if(!isShaderValid(k->shader) || k->topologyClass > 2 ||
-	   ((k->blend>>1) & 0xF) >= nelem(blendMap) || ((k->blend>>5) & 0xF) >= nelem(blendMap))
-		return 0;
-	if(vkGlobals.vertexInputDynamic)
-		return rec->numBindings == 0 && rec->numAttribs == 0 && k->layoutHash == 0;
-	if(rec->numBindings <= 0 || rec->numBindings > MAX_VTX_BINDINGS ||
-	   rec->numAttribs <= 0 || rec->numAttribs > MAX_VTX_ATTRIBS)
-		return 0;
-	for(int32 i = 0; i < rec->numBindings; i++)
-		if(rec->bindings[i].binding > ZERO_BINDING)
-			return 0;
-	for(int32 i = 0; i < rec->numAttribs; i++)
-		if(rec->attribs[i].binding > ZERO_BINDING || rec->attribs[i].location >= MAX_VTX_ATTRIBS)
-			return 0;
-	return 1;
-}
-
-static void
-compileRecords(PipelineRecord *recs, VkPipeline *pipelines, int32 *todo, int32 numTodo)
-{
-	std::atomic<int32> next(0);
-	auto work = [&](){
-		int32 i;
-		while((i = next++) < numTodo)
-			if(createPipeline(&recs[todo[i]], 0, &pipelines[todo[i]]) != VK_SUCCESS)
-				pipelines[todo[i]] = VK_NULL_HANDLE;
-	};
-	int32 numThreads = (int32)std::thread::hardware_concurrency();
-	if(numThreads > numTodo) numThreads = numTodo;
-	if(numThreads < 1) numThreads = 1;
-	std::thread *threads = new std::thread[numThreads-1];
-	int32 numStarted = 0;
-	// what doesn't get a thread is done by this one
-	try{
-		for(; numStarted < numThreads-1; numStarted++)
-			threads[numStarted] = std::thread(work);
-	}catch(const std::system_error &){
-	}
-	work();
-	for(int32 i = 0; i < numStarted; i++)
-		threads[i].join();
-	delete[] threads;
-}
-
-// writeKeys is false for records that are already in the keys file
-static void
-warmUpPipelines(PipelineRecord *recs, int32 numRecs, bool32 writeKeys)
-{
-	VkPipeline *pipelines = rwNewT(VkPipeline, numRecs, MEMDUR_FUNCTION | ID_DRIVER);
-	int32 *todo = rwNewT(int32, numRecs, MEMDUR_FUNCTION | ID_DRIVER);
-	int32 numTodo = 0;
-	for(int32 i = 0; i < numRecs; i++){
-		pipelines[i] = VK_NULL_HANDLE;
-		if(validRecord(&recs[i]))
-			todo[numTodo++] = i;
-	}
-	// cache hits first, they don't need the threads
-	int32 numMisses = 0;
-	for(int32 i = 0; i < numTodo; i++){
-		int32 r = todo[i];
-		VkResult res = createPipeline(&recs[r], VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT, &pipelines[r]);
-		if(res != VK_SUCCESS){
-			pipelines[r] = VK_NULL_HANDLE;
-			todo[numMisses++] = r;
-		}
-	}
-	if(numMisses > 0){
-		compileRecords(recs, pipelines, todo, numMisses);
-		cacheDirty = 1;
-	}
-	for(int32 i = 0; i < numRecs; i++){
-		if(pipelines[i] == VK_NULL_HANDLE)
-			continue;
-		if((numPipelines+1)*2 > pipelineMapSize)
-			growPipelineMap();
-		PipelineEntry *e = findPipelineEntry(&recs[i].key);
-		if(e->pipeline != VK_NULL_HANDLE){
-			// duplicate record
-			vkDestroyPipeline(vkGlobals.device, pipelines[i], nil);
-			continue;
-		}
-		e->key = recs[i].key;
-		e->pipeline = pipelines[i];
-		numPipelines++;
-		if(keysFile && writeKeys)
-			fwrite(&recs[i], sizeof(PipelineRecord), 1, keysFile);
-	}
-	rwFree(todo);
-	rwFree(pipelines);
-}
-
-static void
-openPipelineKeys(void)
-{
-	PipelineKeysHeader want = {};
-	want.magic = PIPELINE_KEYS_MAGIC;
-	want.version = PIPELINE_KEYS_VERSION;
-	want.vendorID = vkGlobals.props.vendorID;
-	want.deviceID = vkGlobals.props.deviceID;
-	want.vertexInputDynamic = !!vkGlobals.vertexInputDynamic;
-	want.recordSize = sizeof(PipelineRecord);
-
-	PipelineRecord *recs = nil;
-	int32 numRecs = 0;
-	FILE *f = fopen(PIPELINE_KEYS_FILE, "rb");
-	if(f){
-		PipelineKeysHeader head;
-		if(fread(&head, sizeof(head), 1, f) == 1 && memcmp(&head, &want, sizeof(head)) == 0){
-			fseek(f, 0, SEEK_END);
-			long len = ftell(f) - (long)sizeof(head);
-			fseek(f, sizeof(head), SEEK_SET);
-			int32 n = (int32)(len / (long)sizeof(PipelineRecord));
-			if(n > 0){
-				recs = rwNewT(PipelineRecord, n, MEMDUR_FUNCTION | ID_DRIVER);
-				numRecs = (int32)fread(recs, sizeof(PipelineRecord), n, f);
-			}
-		}
-		fclose(f);
-	}
-	// rewritten with what was made: drops other devices' records, duplicates and torn writes
-	keysFile = fopen(PIPELINE_KEYS_TMP, "wb");
-	if(keysFile)
-		fwrite(&want, sizeof(want), 1, keysFile);
-	// built-in shaders are made now, the application's when it creates them
-	int32 numBuiltin = 0;
-	for(int32 i = 0; i < numRecs; i++){
-		if(recs[i].shaderHash < NUM_SHADERS){
-			recs[i].key.shader = (int32)recs[i].shaderHash;
-			recs[numBuiltin++] = recs[i];
-		}else if(recs[i].shaderHash & 1ULL<<63){
-			if(pendingRecs == nil)
-				pendingRecs = rwNewT(PipelineRecord, numRecs, MEMDUR_EVENT | ID_DRIVER);
-			pendingRecs[numPendingRecs] = recs[i];
-			// kept in the file even when the shader doesn't come this run
-			if(keysFile)
-				fwrite(&pendingRecs[numPendingRecs], sizeof(PipelineRecord), 1, keysFile);
-			numPendingRecs++;
-		}
-	}
-	if(numBuiltin > 0)
-		warmUpPipelines(recs, numBuiltin, 1);
-	rwFree(recs);
-	if(keysFile == nil)
-		return;
-	// a crash before this leaves the old file intact, new pipelines are appended after
-	bool32 ok = fclose(keysFile) == 0;
-	keysFile = nil;
-	if(ok && replaceFile(PIPELINE_KEYS_TMP, PIPELINE_KEYS_FILE))
-		keysFile = fopen(PIPELINE_KEYS_FILE, "ab");
-	else
-		remove(PIPELINE_KEYS_TMP);
-}
-
-void
-warmUpShader(int shader, uint64 hash)
-{
-	int32 n = 0;
-	for(int32 i = 0; i < numPendingRecs; i++)
-		if(pendingRecs[i].shaderHash == hash)
-			n++;
-	if(n == 0)
-		return;
-	PipelineRecord *recs = rwNewT(PipelineRecord, n, MEMDUR_FUNCTION | ID_DRIVER);
-	int32 j = 0, k = 0;
-	for(int32 i = 0; i < numPendingRecs; i++)
-		if(pendingRecs[i].shaderHash == hash){
-			recs[j] = pendingRecs[i];
-			recs[j++].key.shader = shader;
-		}else
-			pendingRecs[k++] = pendingRecs[i];
-	numPendingRecs = k;
-	warmUpPipelines(recs, n, 0);
-	rwFree(recs);
-}
-
-/*
- * pipeline cache on disk
+ * pipeline cache, only for this run
  */
 
 static void
-loadPipelineCache(void)
+createPipelineCache(void)
 {
-	void *data = nil;
-	size_t size = 0;
-	FILE *f = fopen(PIPELINE_CACHE_FILE, "rb");
-	if(f){
-		fseek(f, 0, SEEK_END);
-		long len = ftell(f);
-		fseek(f, 0, SEEK_SET);
-		if(len > 0){
-			data = rwMalloc(len, MEMDUR_FUNCTION | ID_DRIVER);
-			size = fread(data, 1, len, f);
-		}
-		fclose(f);
-	}
-	// drivers should check this too, not all do
-	VkPipelineCacheHeaderVersionOne *head = (VkPipelineCacheHeaderVersionOne*)data;
-	if(size < sizeof(*head) || head->headerSize < sizeof(*head) ||
-	   head->headerVersion != VK_PIPELINE_CACHE_HEADER_VERSION_ONE ||
-	   head->vendorID != vkGlobals.props.vendorID || head->deviceID != vkGlobals.props.deviceID ||
-	   memcmp(head->pipelineCacheUUID, vkGlobals.props.pipelineCacheUUID, VK_UUID_SIZE) != 0)
-		size = 0;
 	VkPipelineCacheCreateInfo info = {};
 	info.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
-	info.initialDataSize = size;
-	info.pInitialData = data;
-	if(vkCreatePipelineCache(vkGlobals.device, &info, nil, &pipelineCache) != VK_SUCCESS){
-		info.initialDataSize = 0;
-		info.pInitialData = nil;
-		vkCreatePipelineCache(vkGlobals.device, &info, nil, &pipelineCache);
-	}
-	rwFree(data);
-}
-
-static void
-savePipelineCache(void)
-{
-	size_t size = 0;
-	if(pipelineCache == VK_NULL_HANDLE ||
-	   vkGetPipelineCacheData(vkGlobals.device, pipelineCache, &size, nil) != VK_SUCCESS || size == 0)
-		return;
-	void *data = rwMalloc(size, MEMDUR_FUNCTION | ID_DRIVER);
-	if(vkGetPipelineCacheData(vkGlobals.device, pipelineCache, &size, data) == VK_SUCCESS){
-		// a crash while writing leaves the old file intact
-		FILE *f = fopen(PIPELINE_CACHE_TMP, "wb");
-		if(f){
-			bool32 ok = fwrite(data, 1, size, f) == size;
-			ok = fclose(f) == 0 && ok;
-			ok = ok && replaceFile(PIPELINE_CACHE_TMP, PIPELINE_CACHE_FILE);
-			if(!ok)
-				remove(PIPELINE_CACHE_TMP);
-		}
-	}
-	rwFree(data);
-	cacheDirty = 0;
-	framesSinceSave = 0;
+	if(vkCreatePipelineCache(vkGlobals.device, &info, nil, &pipelineCache) != VK_SUCCESS)
+		pipelineCache = VK_NULL_HANDLE;
 }
 
 /*
@@ -2295,10 +2010,7 @@ openState(void)
 	pipelineMapSize = PIPELINE_MAP_SIZE;
 	pipelineMap = rwNewT(PipelineEntry, pipelineMapSize, MEMDUR_EVENT | ID_DRIVER);
 	memset(pipelineMap, 0, pipelineMapSize*sizeof(PipelineEntry));
-	loadPipelineCache();
-	openPipelineKeys();
-	if(cacheDirty)
-		savePipelineCache();
+	createPipelineCache();
 	curColorFormat = vkGlobals.colorFormat;
 	curDepthFormat = vkGlobals.depthFormat;
 	curSamples = 1;
@@ -2323,8 +2035,6 @@ beginFrameState(void)
 	// the next texture pool is ready before the last one runs out
 	if(spareTexPool == VK_NULL_HANDLE && texPoolUsed > SETS_PER_POOL*3/4)
 		spareTexPool = createTexPool();
-	if(cacheDirty && ++framesSinceSave >= PIPELINE_SAVE_FRAMES)
-		savePipelineCache();
 	// the offsets point into the previous frame's region
 	stateDirty = 1;
 	sceneDirty = 1;
@@ -2341,14 +2051,6 @@ closeState(void)
 {
 	VkDevice dev = vkGlobals.device;
 	deviceWaitIdle();
-	savePipelineCache();
-	if(keysFile){
-		fclose(keysFile);
-		keysFile = nil;
-	}
-	rwFree(pendingRecs);
-	pendingRecs = nil;
-	numPendingRecs = 0;
 	destroyPipelines();
 	vkDestroyPipelineCache(dev, pipelineCache, nil);
 	pipelineCache = VK_NULL_HANDLE;

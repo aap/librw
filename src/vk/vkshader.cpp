@@ -106,7 +106,6 @@ static VkShaderModule modules[NUM_MODULES];
 struct ExtShader
 {
 	VkShaderModule vs, fs;
-	uint64 hash;
 	Shader *shader;
 };
 static ExtShader *extShaders;
@@ -189,29 +188,6 @@ getShaderModules(int shader, VkShaderModule *vs, VkShaderModule *fs)
 	return 1;
 }
 
-uint64
-getShaderHash(int shader)
-{
-	if(shader >= 0 && shader < NUM_SHADERS)
-		return shader;
-	shader -= NUM_SHADERS;
-	if(shader < 0 || shader >= numExtShaders)
-		return 0;
-	return extShaders[shader].hash;
-}
-
-// fnv-1a
-static uint64
-hashCode(uint64 h, const uint32 *code, uint32 size)
-{
-	const uint8 *p = (const uint8*)code;
-	for(uint32 i = 0; i < size; i++){
-		h ^= p[i];
-		h *= 0x100000001B3ULL;
-	}
-	return h;
-}
-
 Shader*
 Shader::create(const uint32 *vsCode, uint32 vsSize, const uint32 *fsCode, uint32 fsSize)
 {
@@ -224,11 +200,8 @@ Shader::create(const uint32 *vsCode, uint32 vsSize, const uint32 *fsCode, uint32
 	}
 	e.shader = rwNewT(Shader, 1, MEMDUR_EVENT | ID_DRIVER);
 	e.shader->id = NUM_SHADERS + numExtShaders;
-	e.hash = hashCode(hashCode(0xCBF29CE484222325ULL, vsCode, vsSize), fsCode, fsSize);
-	e.hash |= 1ULL<<63;
 	extShaders = rwResizeT(ExtShader, extShaders, numExtShaders+1, MEMDUR_EVENT | ID_DRIVER);
 	extShaders[numExtShaders++] = e;
-	warmUpShader(e.shader->id, e.hash);
 	return e.shader;
 }
 

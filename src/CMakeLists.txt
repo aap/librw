@@ -210,7 +210,7 @@ set_target_properties(librw
 if(LIBRW_PLATFORM_VULKAN)
     # vk-bootstrap's header needs c++17
     set_target_properties(librw PROPERTIES CXX_STANDARD 17)
-    # pipeline warm-up compiles on threads
+    # the present thread
     find_package(Threads REQUIRED)
     target_link_libraries(librw
         PRIVATE

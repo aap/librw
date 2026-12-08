@@ -8,8 +8,6 @@
 // vulkan version of gl3::Shader::create. the result's id is set with
 // Shader::use (or setCurrentShader) and drawn by drawInst like the built-in ones.
 // the render cb api (setWorldMatrix, lightingCB, drawInst...) is in rwvkpipe.h.
-// their pipelines go into the keys file by a hash of the spir-v since the ids
-// depend on the order of creation, Shader::create warms them up.
 // the shaders are written like the ones in shaders/:
 //	#version 450
 //	#extension GL_GOOGLE_include_directive : require
@@ -112,8 +110,6 @@ void closeShaders(void);
 // false for an id that isn't a registered shader
 bool32 getShaderModules(int shader, VkShaderModule *vs, VkShaderModule *fs);
 bool32 isShaderValid(int shader);
-// stable over runs: the id of a built-in shader, a hash of the spir-v with the top bit set otherwise
-uint64 getShaderHash(int shader);
 
 }
 }
