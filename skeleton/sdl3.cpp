@@ -6,7 +6,7 @@
 using namespace sk;
 using namespace rw;
 
-#ifdef RW_OPENGL
+#if defined(RW_OPENGL) || defined(RW_VULKAN)
 
 SDL_Window *window;
 

@@ -68,6 +68,41 @@ InitRW(void)
 }
 
 void
+DestroyLight(rw::Light *light, rw::World *world)
+{
+	world->removeLight(light);
+	rw::Frame *frame = light->getFrame();
+	if(frame){
+		light->setFrame(nil);
+		frame->destroy();
+	}
+	light->destroy();
+}
+
+void
+Terminate3D(void)
+{
+	if(Scene.camera){
+		Scene.world->removeCamera(Scene.camera);
+		sk::CameraDestroy(Scene.camera);
+		Scene.camera = nil;
+	}
+
+	if(Scene.world){
+		FORLIST(lnk, Scene.world->globalLights)
+			DestroyLight(rw::Light::fromWorld(lnk), Scene.world);
+		FORLIST(lnk, Scene.world->localLights)
+			DestroyLight(rw::Light::fromWorld(lnk), Scene.world);
+		Scene.world->destroy();
+		Scene.world = nil;
+	}
+
+	ImGui_ImplRW_Shutdown();
+
+	sk::TerminateRW();
+}
+
+void
 Draw(float timeDelta)
 {
 	static bool show_demo_window = true;
@@ -147,6 +182,9 @@ AppEventHandler(sk::Event e, void *param)
 		return EVENTPROCESSED;
 	case RWINITIALIZE:
 		return ::InitRW() ? EVENTPROCESSED : EVENTERROR;
+	case RWTERMINATE:
+		Terminate3D();
+		return EVENTPROCESSED;
 	case PLUGINATTACH:
 		return attachPlugins() ? EVENTPROCESSED : EVENTERROR;
 	case KEYDOWN:

@@ -1,4 +1,6 @@
 add_library(librw_skeleton
+    camera.cpp
+    camera.h
     glfw.cpp
     sdl2.cpp
     sdl3.cpp

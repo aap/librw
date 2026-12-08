@@ -15,6 +15,7 @@
 //#include "d3d/rwd3d8.h"
 //#include "d3d/rwd3d9.h"
 #include "gl/rwgl3.h"
+#include "vk/rwvk.h"
 
 #define PLUGIN_ID 0
 
@@ -424,11 +425,16 @@ xbox_to_d3d(rw::Raster *ras)
 static rw::Raster*
 d3d_to_gl3(rw::Raster *ras)
 {
-#ifdef RW_GL3
+#if defined(RW_GL3) || defined(RW_VULKAN)
 	using namespace rw;
 
+#ifdef RW_VULKAN
+	if(!vk::vkCaps.dxtSupported)
+		return nil;
+#else
 	if(!gl3::gl3Caps.dxtSupported)
 		return nil;
+#endif
 
 	int dxt = 0;
 	d3d::D3dRaster *d3dras = GETD3DRASTEREXT(ras);
@@ -445,7 +451,7 @@ d3d_to_gl3(rw::Raster *ras)
 	Raster *newras = Raster::create(ras->width, ras->height, ras->depth,
 		                        ras->format | Raster::TEXTURE | Raster::DONTALLOCATE);
 	int numLevels = ras->getNumLevels();
-	gl3::allocateDXT(newras, dxt, numLevels, d3dras->hasAlpha);
+	RWDEVICE::allocateDXT(newras, dxt, numLevels, d3dras->hasAlpha);
 	for(int i = 0; i < numLevels; i++){
 		uint8 *srcpx = ras->lock(i, Raster::LOCKREAD);
 		uint8 *dstpx = newras->lock(i, Raster::LOCKWRITE | Raster::LOCKNOFETCH);
@@ -463,8 +469,13 @@ d3d_to_gl3(rw::Raster *ras)
 static rw::Raster*
 xbox_to_gl3(rw::Raster *ras)
 {
-#ifdef RW_GL3
+#if defined(RW_GL3) || defined(RW_VULKAN)
 	using namespace rw;
+
+#ifdef RW_VULKAN
+	if(!vk::vkCaps.dxtSupported)
+		return nil;
+#endif
 
 	int dxt = 0;
 	xbox::XboxRaster *xboxras = GETXBOXRASTEREXT(ras);
@@ -481,7 +492,7 @@ xbox_to_gl3(rw::Raster *ras)
 	Raster *newras = Raster::create(ras->width, ras->height, ras->depth,
 		                        ras->format | Raster::TEXTURE | Raster::DONTALLOCATE);
 	int numLevels = ras->getNumLevels();
-	gl3::allocateDXT(newras, dxt, numLevels, xboxras->hasAlpha);
+	RWDEVICE::allocateDXT(newras, dxt, numLevels, xboxras->hasAlpha);
 	for(int i = 0; i < numLevels; i++){
 		uint8 *srcpx = ras->lock(i, Raster::LOCKREAD);
 		uint8 *dstpx = newras->lock(i, Raster::LOCKWRITE | Raster::LOCKNOFETCH);
@@ -509,7 +520,8 @@ Raster::convertTexToCurrentPlatform(rw::Raster *ras)
 		return ras;
 
 	// special cased conversion for DXT
-	if((ras->platform == PLATFORM_D3D8 || ras->platform == PLATFORM_D3D9) && rw::platform == PLATFORM_GL3){
+	if((ras->platform == PLATFORM_D3D8 || ras->platform == PLATFORM_D3D9) &&
+	   (rw::platform == PLATFORM_GL3 || rw::platform == PLATFORM_VULKAN)){
 		Raster *newras = d3d_to_gl3(ras);
 		if(newras){
 			ras->destroy();
@@ -521,7 +533,8 @@ Raster::convertTexToCurrentPlatform(rw::Raster *ras)
 			ras->destroy();
 			return newras;
 		}
-	}else if(ras->platform == PLATFORM_XBOX && rw::platform == PLATFORM_GL3){
+	}else if(ras->platform == PLATFORM_XBOX &&
+	         (rw::platform == PLATFORM_GL3 || rw::platform == PLATFORM_VULKAN)){
 		Raster *newras = xbox_to_gl3(ras);
 		if(newras){
 			ras->destroy();

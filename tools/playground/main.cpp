@@ -25,6 +25,7 @@ void genIm3DTransform(void *vertices, rw::int32 numVertices, rw::Matrix *xform);
 void genIm3DRenderIndexed(rw::PrimitiveType prim, void *indices, rw::int32 numIndices);
 void genIm3DEnd(void);
 void initFont(void);
+void termSoftras(void);
 void printScreen(const char *s, float x, float y);
 
 void initsplines(void);
@@ -319,6 +320,57 @@ InitRW(void)
 }
 
 void
+DestroyLight(rw::Light *light, rw::World *world)
+{
+	world->removeLight(light);
+	rw::Frame *frame = light->getFrame();
+	if(frame){
+		light->setFrame(nil);
+		frame->destroy();
+	}
+	light->destroy();
+}
+
+void
+Terminate3D(void)
+{
+	if(Scene.clump){
+		Scene.clump->destroy();
+		Scene.clump = nil;
+	}
+
+	if(Scene.camera){
+		Scene.world->removeCamera(Scene.camera);
+		sk::CameraDestroy(Scene.camera);
+		Scene.camera = nil;
+	}
+	delete camera;
+	camera = nil;
+
+	if(Scene.world){
+		FORLIST(lnk, Scene.world->globalLights)
+			DestroyLight(rw::Light::fromWorld(lnk), Scene.world);
+		FORLIST(lnk, Scene.world->localLights)
+			DestroyLight(rw::Light::fromWorld(lnk), Scene.world);
+		Scene.world->destroy();
+		Scene.world = nil;
+	}
+
+	if(frontbuffer){
+		frontbuffer->destroy();
+		frontbuffer = nil;
+	}
+	termSoftras();
+
+	if(testfont){
+		testfont->destroy();
+		testfont = nil;
+	}
+
+	sk::TerminateRW();
+}
+
+void
 im2dtest(void)
 {
 	using namespace rw::RWDEVICE;
@@ -604,6 +656,9 @@ AppEventHandler(sk::Event e, void *param)
 		return EVENTPROCESSED;
 	case RWINITIALIZE:
 		return ::InitRW() ? EVENTPROCESSED : EVENTERROR;
+	case RWTERMINATE:
+		Terminate3D();
+		return EVENTPROCESSED;
 	case PLUGINATTACH:
 		return attachPlugins() ? EVENTPROCESSED : EVENTERROR;
 	case KEYDOWN:

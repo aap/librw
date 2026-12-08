@@ -6,7 +6,7 @@
 using namespace sk;
 using namespace rw;
 
-#ifdef RW_OPENGL
+#if defined(RW_OPENGL) || defined(RW_VULKAN)
 
 GLFWwindow *window;
 int keymap[GLFW_KEY_LAST+1];

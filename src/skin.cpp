@@ -18,6 +18,7 @@
 #include "d3d/rwd3d9.h"
 #include "gl/rwwdgl.h"
 #include "gl/rwgl3.h"
+#include "vk/rwvk.h"
 #include "gl/rwgl3plg.h"
 
 #define PLUGIN_ID ID_SKIN
@@ -373,6 +374,9 @@ registerSkinPlugin(void)
 	d3d9::initSkin();
 	wdgl::initSkin();
 	gl3::initSkin();
+#ifdef RW_VULKAN
+	vk::initSkin();
+#endif
 
 	int32 o;
 	o = Geometry::registerPlugin(sizeof(Skin*), ID_SKIN,

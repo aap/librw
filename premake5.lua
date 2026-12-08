@@ -51,10 +51,11 @@ workspace "librw"
 	filter { "system:windows" }
 		configurations { "ReleaseStatic" }
 		platforms { "win-x86-null", "win-x86-gl3", "win-x86-d3d9",
-			"win-amd64-null", "win-amd64-gl3", "win-amd64-d3d9" }
+			"win-amd64-null", "win-amd64-gl3", "win-amd64-d3d9",
+			"win-amd64-vulkan" }
 	filter { "system:linux" }
 		platforms { "linux-x86-null", "linux-x86-gl3",
-		"linux-amd64-null", "linux-amd64-gl3",
+		"linux-amd64-null", "linux-amd64-gl3", "linux-amd64-vulkan",
 		"linux-arm-null", "linux-arm-gl3",
 		"ps2" }
 		if _OPTIONS["gfxlib"] == "sdl2" then
@@ -75,6 +76,13 @@ workspace "librw"
 		defines { "RW_NULL" }
 	filter { "platforms:*gl3" }
 		defines { "RW_GL3" }
+	filter { "platforms:*vulkan" }
+		defines { "RW_VULKAN", "VK_NO_PROTOTYPES" }
+		-- vk-bootstrap needs c++17
+		cppdialect "C++17"
+		includedirs { "src/vk/Vulkan-Headers/include", "src/vk/volk",
+			"src/vk/VulkanMemoryAllocator/include", "src/vk/vk-bootstrap/src" }
+	filter { "platforms:*gl3 or *vulkan" }
 		if _OPTIONS["gfxlib"] == "sdl2" then
 			defines { "LIBRW_SDL2" }
 		elseif _OPTIONS["gfxlib"] == "sdl3" then
@@ -127,17 +135,18 @@ export FREESCE_GCC
 	filter { "platforms:linux*" }
 		system "linux"
 
-	filter { "platforms:win*gl3" }
+	filter { "platforms:win*gl3 or win*vulkan" }
 		includedirs { path.join(_OPTIONS["sdl2dir"], "include") }
+		includedirs { path.join(_OPTIONS["sdl3dir"], "include") }
 	filter { "platforms:win-x86-gl3" }
 		includedirs { path.join(_OPTIONS["glfwdir32"], "include") }
-	filter { "platforms:win-amd64-gl3" }
+	filter { "platforms:win-amd64-gl3 or win-amd64-vulkan" }
 		includedirs { path.join(_OPTIONS["glfwdir64"], "include") }
 
 	filter "action:vs*"
 		buildoptions { "/wd4996", "/wd4244" }
 
-	filter { "platforms:win*gl3", "action:not vs*" }
+	filter { "platforms:win*gl3 or win*vulkan", "action:not vs*" }
 		if _OPTIONS["gfxlib"] == "sdl2" then
 			includedirs { "/mingw/include/SDL2" } -- TODO: Detect this properly
 		end
@@ -170,6 +179,13 @@ project "librw"
 	files { "src/*/*.*" }
 	filter { "platforms:*gl3" }
 		files { "src/gl/glad/*.*" }
+	filter { "platforms:*vulkan" }
+		files { "src/vk/volk/volk.c", "src/vk/vk-bootstrap/src/VkBootstrap.cpp" }
+	filter { "platforms:*vulkan", "system:windows", "files:src/vk/volk/volk.c or src/vk/vk-bootstrap/**" }
+		defines { "VK_USE_PLATFORM_WIN32_KHR" }
+	filter { "platforms:not *vulkan" }
+		removefiles { "src/vk/**" }
+	filter {}
         vucode()
         filter { "platforms:ps2" }
                 files { "src/ps2/vu1/*.dsm" }
@@ -178,7 +194,7 @@ project "librw"
 project "dumprwtree"
 	kind "ConsoleApp"
 	targetdir (Bindir)
-	removeplatforms { "*gl3", "*d3d9", "ps2" }
+	removeplatforms { "*gl3", "*d3d9", "*vulkan", "ps2" }
 	files { "tools/dumprwtree/*" }
 	includedirs { "." }
 	libdirs { Libdir }
@@ -187,6 +203,9 @@ project "dumprwtree"
 function findlibs()
 	filter { "platforms:linux*gl3" }
 		links { "GL" }
+	filter { "platforms:linux*vulkan" }
+		links { "dl", "pthread" }
+	filter { "platforms:linux*gl3 or linux*vulkan" }
 		if _OPTIONS["gfxlib"] == "glfw" then
 			links { "glfw" }
 		elseif _OPTIONS["gfxlib"] == "sdl2" then
@@ -194,7 +213,7 @@ function findlibs()
 		elseif _OPTIONS["gfxlib"] == "sdl3" then
 			links { "SDL3" }
 		end
-	filter { "platforms:win-amd64-gl3" }
+	filter { "platforms:win-amd64-gl3 or win-amd64-vulkan" }
 		libdirs { path.join(_OPTIONS["glfwdir64"], "lib-vc2015") }
 		libdirs { path.join(_OPTIONS["sdl2dir"], "lib/x64") }
 		libdirs { path.join(_OPTIONS["sdl3dir"], "lib/x64") }
@@ -204,6 +223,7 @@ function findlibs()
 		libdirs { path.join(_OPTIONS["sdl3dir"], "lib/x86") }
 	filter { "platforms:win*gl3" }
 		links { "opengl32" }
+	filter { "platforms:win*gl3 or win*vulkan" }
 		if _OPTIONS["gfxlib"] == "glfw" then
 			links { "glfw3" }
 		elseif _OPTIONS["gfxlib"] == "sdl2" then
@@ -323,7 +343,7 @@ project "ska2anm"
 	libdirs { Libdir }
 	links { "librw" }
 	findlibs()
-	removeplatforms { "*gl3", "*d3d9", "*ps2" }
+	removeplatforms { "*gl3", "*d3d9", "*vulkan", "*ps2" }
 
 --project "ps2test"
 --	kind "ConsoleApp"
@@ -346,6 +366,13 @@ project "ska2anm"
 --	includedirs { "." }
 --	libdirs { Libdir }
 --	links { "librw" }
+
+project "vktest"
+	kind "WindowedApp"
+	characterset ("MBCS")
+	skeltool("vktest")
+	entrypoint("WinMainCRTStartup")
+	removeplatforms { "*null", "*gl3", "*d3d9", "ps2" }
 
 project "hopalong"
 	kind "WindowedApp"

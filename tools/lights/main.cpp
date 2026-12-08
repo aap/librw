@@ -188,6 +188,7 @@ Terminate3D(void)
 		World = nil;
 	}
 
+	ImGui_ImplRW_Shutdown();
 	sk::TerminateRW();
 }
 
