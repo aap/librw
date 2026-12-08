@@ -3,6 +3,7 @@
 #include <string.h>
 #include <assert.h>
 #include <thread>
+#include <chrono>
 #include <mutex>
 #include <condition_variable>
 
@@ -15,6 +16,8 @@
 #include "../rwobjects.h"
 #ifdef RW_VULKAN
 
+// before glfw so it declares its vulkan functions
+#include <volk.h>
 #include "rwvk.h"
 #include "rwvkpipe.h"
 #include "vkdevice.h"
@@ -24,7 +27,11 @@
 #include "vktarget.h"
 #include "vkimmed.h"
 #include "vkpipe.h"
+#ifdef LIBRW_SDL2
+#include <SDL_vulkan.h>
+#elif defined(LIBRW_SDL3)
 #include <SDL3/SDL_vulkan.h>
+#endif
 #include <VkBootstrap.h>
 
 #define PLUGIN_ID 0
@@ -34,6 +41,8 @@ namespace vk {
 
 VkGlobals vkGlobals;
 VkCaps vkCaps;
+
+static void getWindowSize(int *w, int *h);
 
 #define VKCHECK(x) checkResult(x, #x)
 
@@ -873,7 +882,7 @@ static bool32
 createSwapchain(void)
 {
 	int w, h;
-	SDL_GetWindowSizeInPixels(vkGlobals.window, &w, &h);
+	getWindowSize(&w, &h);
 
 	vkb::SwapchainBuilder builder(vkGlobals.physDevice, vkGlobals.device, vkGlobals.surface,
 		vkGlobals.queueFamily, vkGlobals.queueFamily);
@@ -1085,7 +1094,7 @@ updateMsaa(void)
 	endOneTimeCmd(cmd);
 }
 
-// the surface knows before SDL does that the window went away
+// the surface knows before the window system does that the window went away
 static void
 getSurfaceSize(int *w, int *h)
 {
@@ -1096,7 +1105,7 @@ getSurfaceSize(int *w, int *h)
 		*h = caps.currentExtent.height;
 		return;
 	}
-	SDL_GetWindowSizeInPixels(vkGlobals.window, w, h);
+	getWindowSize(w, h);
 }
 
 static bool32
@@ -1306,7 +1315,7 @@ showRaster(Raster *raster, uint32 flags)
 		vkGlobals.vsync = vsync;
 		// no vblank to pace us, don't burn a core
 		if(vsync)
-			SDL_Delay(16);
+			std::this_thread::sleep_for(std::chrono::milliseconds(16));
 		return;
 	}
 	transitionImage(f->cmd, vkGlobals.images[vkGlobals.imageIndex], VK_IMAGE_ASPECT_COLOR_BIT,
@@ -1350,6 +1359,171 @@ showRaster(Raster *raster, uint32 flags)
  * Window
  */
 
+#ifdef LIBRW_SDL2
+
+static void
+addVideoMode(int displayIndex, int modeIndex)
+{
+	int i;
+	SDL_DisplayMode mode;
+
+	SDL_GetDisplayMode(displayIndex, modeIndex, &mode);
+
+	for(i = 1; i < vkGlobals.numModes; i++){
+		if(vkGlobals.modes[i].mode.w == mode.w &&
+		   vkGlobals.modes[i].mode.h == mode.h &&
+		   vkGlobals.modes[i].mode.format == mode.format){
+			// had this mode already, remember highest refresh rate
+			if(mode.refresh_rate > vkGlobals.modes[i].mode.refresh_rate)
+				vkGlobals.modes[i].mode.refresh_rate = mode.refresh_rate;
+			return;
+		}
+	}
+
+	// none found, add
+	vkGlobals.modes[vkGlobals.numModes].mode = mode;
+	vkGlobals.modes[vkGlobals.numModes].flags = VIDEOMODEEXCLUSIVE;
+	vkGlobals.numModes++;
+}
+
+static void
+makeVideoModeList(int displayIndex)
+{
+	int i, num, depth;
+
+	num = SDL_GetNumDisplayModes(displayIndex);
+	if(num < 0)
+		num = 0;
+	rwFree(vkGlobals.modes);
+	vkGlobals.modes = rwNewT(DisplayMode, num+1, ID_DRIVER | MEMDUR_EVENT);
+
+	SDL_GetCurrentDisplayMode(displayIndex, &vkGlobals.modes[0].mode);
+	vkGlobals.modes[0].flags = 0;
+	vkGlobals.numModes = 1;
+
+	for(i = 0; i < num; i++)
+		addVideoMode(displayIndex, i);
+
+	for(i = 0; i < vkGlobals.numModes; i++){
+		depth = SDL_BITSPERPIXEL(vkGlobals.modes[i].mode.format);
+		// set depth to power of two
+		for(vkGlobals.modes[i].depth = 1; vkGlobals.modes[i].depth < depth; vkGlobals.modes[i].depth <<= 1);
+	}
+}
+
+static int
+openWindowSystem(EngineOpenParams *openparams)
+{
+	if(SDL_InitSubSystem(SDL_INIT_VIDEO) != 0){
+		RWERROR((ERR_GENERAL, SDL_GetError()));
+		return 0;
+	}
+
+	vkGlobals.currentDisplay = 0;
+	vkGlobals.numDisplays = SDL_GetNumVideoDisplays();
+	if(vkGlobals.currentDisplay >= vkGlobals.numDisplays){
+		RWERROR((ERR_GENERAL, SDL_GetError()));
+		SDL_QuitSubSystem(SDL_INIT_VIDEO);
+		return 0;
+	}
+
+	makeVideoModeList(vkGlobals.currentDisplay);
+	return 1;
+}
+
+static int
+closeWindowSystem(void)
+{
+	rwFree(vkGlobals.modes);
+	vkGlobals.modes = nil;
+	SDL_QuitSubSystem(SDL_INIT_VIDEO);
+	return 1;
+}
+
+static int
+startWindow(void)
+{
+	SDL_Window *win;
+	DisplayMode *mode;
+
+	// the application owns the window, its size and fullscreen
+	if(vkGlobals.externalWindow){
+		vkGlobals.window = *vkGlobals.pWindow;
+		return 1;
+	}
+
+	mode = &vkGlobals.modes[vkGlobals.currentMode];
+	if(mode->flags & VIDEOMODEEXCLUSIVE){
+		win = SDL_CreateWindow(vkGlobals.winTitle, SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
+			mode->mode.w, mode->mode.h, SDL_WINDOW_RESIZABLE | SDL_WINDOW_VULKAN | SDL_WINDOW_FULLSCREEN);
+		if(win)
+			SDL_SetWindowDisplayMode(win, &mode->mode);
+	}else{
+		win = SDL_CreateWindow(vkGlobals.winTitle, SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
+			vkGlobals.winWidth, vkGlobals.winHeight, SDL_WINDOW_RESIZABLE | SDL_WINDOW_VULKAN);
+		if(win)
+			SDL_SetWindowDisplayMode(win, nil);
+	}
+	if(win == nil){
+		RWERROR((ERR_GENERAL, SDL_GetError()));
+		return 0;
+	}
+	vkGlobals.window = win;
+	*vkGlobals.pWindow = win;
+	return 1;
+}
+
+static int
+stopWindow(void)
+{
+	if(!vkGlobals.externalWindow)
+		SDL_DestroyWindow(vkGlobals.window);
+	vkGlobals.window = nil;
+	return 1;
+}
+
+static void
+getWindowSize(int *w, int *h)
+{
+	SDL_Vulkan_GetDrawableSize(vkGlobals.window, w, h);
+}
+
+static int
+getInstanceExtensions(const char **names, uint32 *num)
+{
+	unsigned int n = *num;
+	if(!SDL_Vulkan_GetInstanceExtensions(vkGlobals.window, &n, names)){
+		RWERROR((ERR_GENERAL, SDL_GetError()));
+		return 0;
+	}
+	*num = n;
+	return 1;
+}
+
+static int
+createSurface(void)
+{
+	if(!SDL_Vulkan_CreateSurface(vkGlobals.window, vkGlobals.instance, &vkGlobals.surface)){
+		RWERROR((ERR_GENERAL, SDL_GetError()));
+		return 0;
+	}
+	return 1;
+}
+
+static int
+getNumDisplays(void)
+{
+	return SDL_GetNumVideoDisplays();
+}
+
+static const char*
+getDisplayName(int n)
+{
+	return SDL_GetDisplayName(n);
+}
+
+#elif defined(LIBRW_SDL3)
+
 static void
 addVideoMode(const SDL_DisplayMode *mode)
 {
@@ -1373,17 +1547,19 @@ addVideoMode(const SDL_DisplayMode *mode)
 }
 
 static void
-makeVideoModeList(SDL_DisplayID displayIndex, SDL_DisplayID *displays)
+makeVideoModeList(SDL_DisplayID display)
 {
 	int i, num, depth;
 	const SDL_DisplayMode *currentMode;
 	SDL_DisplayMode **modes;
 
-	currentMode = SDL_GetCurrentDisplayMode(displays[displayIndex]);
-	modes = SDL_GetFullscreenDisplayModes(displays[displayIndex], &num);
+	currentMode = SDL_GetCurrentDisplayMode(display);
+	modes = SDL_GetFullscreenDisplayModes(display, &num);
+	if(modes == nil)
+		num = 0;
 
 	rwFree(vkGlobals.modes);
-	vkGlobals.modes = rwNewT(DisplayMode, num+(currentMode != nil ? 1 : 0), ID_DRIVER | MEMDUR_EVENT);
+	vkGlobals.modes = rwNewT(DisplayMode, num+1, ID_DRIVER | MEMDUR_EVENT);
 	vkGlobals.numModes = 0;
 
 	if(currentMode){
@@ -1405,14 +1581,9 @@ makeVideoModeList(SDL_DisplayID displayIndex, SDL_DisplayID *displays)
 }
 
 static int
-openSDL3(EngineOpenParams *openparams)
+openWindowSystem(EngineOpenParams *openparams)
 {
-	vkGlobals.winWidth = openparams->width;
-	vkGlobals.winHeight = openparams->height;
-	vkGlobals.winTitle = openparams->windowtitle;
-	vkGlobals.pWindow = openparams->window;
-	vkGlobals.externalWindow = *openparams->window != nil;
-	vkGlobals.numFrames = VK_MAX_FRAMES;
+	SDL_DisplayID *displays;
 
 	if(!SDL_InitSubSystem(SDL_INIT_VIDEO)){
 		RWERROR((ERR_GENERAL, SDL_GetError()));
@@ -1420,21 +1591,21 @@ openSDL3(EngineOpenParams *openparams)
 	}
 
 	vkGlobals.currentDisplay = 0;
-	SDL_DisplayID *displays = SDL_GetDisplays(&vkGlobals.numDisplays);
-
-	if(vkGlobals.currentDisplay >= vkGlobals.numDisplays){
+	displays = SDL_GetDisplays(&vkGlobals.numDisplays);
+	if(displays == nil || vkGlobals.currentDisplay >= vkGlobals.numDisplays){
 		RWERROR((ERR_GENERAL, SDL_GetError()));
+		SDL_free(displays);
+		SDL_QuitSubSystem(SDL_INIT_VIDEO);
 		return 0;
 	}
 
-	makeVideoModeList(vkGlobals.currentDisplay, displays);
+	makeVideoModeList(displays[vkGlobals.currentDisplay]);
 	SDL_free(displays);
-
 	return 1;
 }
 
 static int
-closeSDL3(void)
+closeWindowSystem(void)
 {
 	rwFree(vkGlobals.modes);
 	vkGlobals.modes = nil;
@@ -1443,7 +1614,7 @@ closeSDL3(void)
 }
 
 static int
-startSDL3(void)
+startWindow(void)
 {
 	SDL_Window *win;
 	DisplayMode *mode;
@@ -1476,13 +1647,246 @@ startSDL3(void)
 }
 
 static int
-stopSDL3(void)
+stopWindow(void)
 {
 	if(!vkGlobals.externalWindow)
 		SDL_DestroyWindow(vkGlobals.window);
 	vkGlobals.window = nil;
 	return 1;
 }
+
+static void
+getWindowSize(int *w, int *h)
+{
+	SDL_GetWindowSizeInPixels(vkGlobals.window, w, h);
+}
+
+static int
+getInstanceExtensions(const char **names, uint32 *num)
+{
+	Uint32 n;
+	const char *const *exts = SDL_Vulkan_GetInstanceExtensions(&n);
+	if(exts == nil || n > *num){
+		RWERROR((ERR_GENERAL, SDL_GetError()));
+		return 0;
+	}
+	for(uint32 i = 0; i < n; i++)
+		names[i] = exts[i];
+	*num = n;
+	return 1;
+}
+
+static int
+createSurface(void)
+{
+	if(!SDL_Vulkan_CreateSurface(vkGlobals.window, vkGlobals.instance, nil, &vkGlobals.surface)){
+		RWERROR((ERR_GENERAL, SDL_GetError()));
+		return 0;
+	}
+	return 1;
+}
+
+static int
+getNumDisplays(void)
+{
+	int count;
+	SDL_free(SDL_GetDisplays(&count));
+	return count;
+}
+
+// sdl3 names a display by its id, not its index
+static const char*
+getDisplayName(int n)
+{
+	int count;
+	const char *name;
+	SDL_DisplayID *displays = SDL_GetDisplays(&count);
+	name = displays && n >= 0 && n < count ? SDL_GetDisplayName(displays[n]) : nil;
+	SDL_free(displays);
+	return name;
+}
+
+#elif defined(LIBRW_GLFW)
+
+static void
+addVideoMode(const GLFWvidmode *mode)
+{
+	int i;
+
+	for(i = 1; i < vkGlobals.numModes; i++){
+		if(vkGlobals.modes[i].mode.width == mode->width &&
+		   vkGlobals.modes[i].mode.height == mode->height &&
+		   vkGlobals.modes[i].mode.redBits == mode->redBits &&
+		   vkGlobals.modes[i].mode.greenBits == mode->greenBits &&
+		   vkGlobals.modes[i].mode.blueBits == mode->blueBits){
+			// had this mode already, remember highest refresh rate
+			if(mode->refreshRate > vkGlobals.modes[i].mode.refreshRate)
+				vkGlobals.modes[i].mode.refreshRate = mode->refreshRate;
+			return;
+		}
+	}
+
+	// none found, add
+	vkGlobals.modes[vkGlobals.numModes].mode = *mode;
+	vkGlobals.modes[vkGlobals.numModes].flags = VIDEOMODEEXCLUSIVE;
+	vkGlobals.numModes++;
+}
+
+static void
+makeVideoModeList(GLFWmonitor *monitor)
+{
+	int i, num, depth;
+	const GLFWvidmode *modes;
+
+	modes = glfwGetVideoModes(monitor, &num);
+	if(modes == nil)
+		num = 0;
+	rwFree(vkGlobals.modes);
+	vkGlobals.modes = rwNewT(DisplayMode, num+1, ID_DRIVER | MEMDUR_EVENT);
+
+	vkGlobals.modes[0].mode = *glfwGetVideoMode(monitor);
+	vkGlobals.modes[0].flags = 0;
+	vkGlobals.numModes = 1;
+
+	for(i = 0; i < num; i++)
+		addVideoMode(&modes[i]);
+
+	for(i = 0; i < vkGlobals.numModes; i++){
+		depth = vkGlobals.modes[i].mode.redBits +
+			vkGlobals.modes[i].mode.greenBits +
+			vkGlobals.modes[i].mode.blueBits;
+		// set depth to power of two
+		for(vkGlobals.modes[i].depth = 1; vkGlobals.modes[i].depth < depth; vkGlobals.modes[i].depth <<= 1);
+	}
+}
+
+static void
+glfwerr(int error, const char *desc)
+{
+	fprintf(stderr, "GLFW Error: %s\n", desc);
+}
+
+static int
+openWindowSystem(EngineOpenParams *openparams)
+{
+	GLFWmonitor **monitors;
+
+	glfwSetErrorCallback(glfwerr);
+	if(!glfwInit()){
+		RWERROR((ERR_GENERAL, "glfwInit() failed"));
+		return 0;
+	}
+	if(!glfwVulkanSupported()){
+		RWERROR((ERR_GENERAL, "glfwVulkanSupported() failed"));
+		glfwTerminate();
+		return 0;
+	}
+
+	vkGlobals.currentDisplay = 0;
+	monitors = glfwGetMonitors(&vkGlobals.numDisplays);
+	if(monitors == nil){
+		RWERROR((ERR_GENERAL, "glfwGetMonitors() failed"));
+		glfwTerminate();
+		return 0;
+	}
+	vkGlobals.monitor = monitors[vkGlobals.currentDisplay];
+
+	makeVideoModeList(vkGlobals.monitor);
+	return 1;
+}
+
+static int
+closeWindowSystem(void)
+{
+	rwFree(vkGlobals.modes);
+	vkGlobals.modes = nil;
+	glfwTerminate();
+	return 1;
+}
+
+static int
+startWindow(void)
+{
+	GLFWwindow *win;
+	DisplayMode *mode;
+
+	// the application owns the window, its size and fullscreen
+	if(vkGlobals.externalWindow){
+		vkGlobals.window = *vkGlobals.pWindow;
+		return 1;
+	}
+
+	mode = &vkGlobals.modes[vkGlobals.currentMode];
+	glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
+	glfwWindowHint(GLFW_REFRESH_RATE, mode->mode.refreshRate);
+	if(mode->flags & VIDEOMODEEXCLUSIVE)
+		win = glfwCreateWindow(mode->mode.width, mode->mode.height, vkGlobals.winTitle, vkGlobals.monitor, nil);
+	else
+		win = glfwCreateWindow(vkGlobals.winWidth, vkGlobals.winHeight, vkGlobals.winTitle, nil, nil);
+	if(win == nil){
+		RWERROR((ERR_GENERAL, "glfwCreateWindow() failed"));
+		return 0;
+	}
+	vkGlobals.window = win;
+	*vkGlobals.pWindow = win;
+	return 1;
+}
+
+static int
+stopWindow(void)
+{
+	if(!vkGlobals.externalWindow)
+		glfwDestroyWindow(vkGlobals.window);
+	vkGlobals.window = nil;
+	return 1;
+}
+
+static void
+getWindowSize(int *w, int *h)
+{
+	glfwGetFramebufferSize(vkGlobals.window, w, h);
+}
+
+static int
+getInstanceExtensions(const char **names, uint32 *num)
+{
+	uint32 n;
+	const char **exts = glfwGetRequiredInstanceExtensions(&n);
+	if(exts == nil || n > *num){
+		RWERROR((ERR_GENERAL, "glfwGetRequiredInstanceExtensions() failed"));
+		return 0;
+	}
+	for(uint32 i = 0; i < n; i++)
+		names[i] = exts[i];
+	*num = n;
+	return 1;
+}
+
+static int
+createSurface(void)
+{
+	return VKCHECK(glfwCreateWindowSurface(vkGlobals.instance, vkGlobals.window, nil, &vkGlobals.surface));
+}
+
+static int
+getNumDisplays(void)
+{
+	int count;
+	glfwGetMonitors(&count);
+	return count;
+}
+
+static const char*
+getDisplayName(int n)
+{
+	int count;
+	GLFWmonitor **monitors = glfwGetMonitors(&count);
+	if(monitors == nil || n < 0 || n >= count)
+		return nil;
+	return glfwGetMonitorName(monitors[n]);
+}
+
+#endif
 
 /*
  * Vulkan
@@ -1517,8 +1921,10 @@ startVulkan(void)
 	ib.request_validation_layers(true)
 	  .use_default_debug_messenger();
 #endif
-	uint32 numExt;
-	const char *const *exts = SDL_Vulkan_GetInstanceExtensions(&numExt);
+	const char *exts[16];
+	uint32 numExt = nelem(exts);
+	if(!getInstanceExtensions(exts, &numExt))
+		return 0;
 	for(uint32 i = 0; i < numExt; i++)
 		ib.enable_extension(exts[i]);
 	auto instRet = ib.build();
@@ -1531,10 +1937,8 @@ startVulkan(void)
 	vkGlobals.messenger = inst.debug_messenger;
 	volkLoadInstance(vkGlobals.instance);
 
-	if(!SDL_Vulkan_CreateSurface(vkGlobals.window, vkGlobals.instance, nil, &vkGlobals.surface)){
-		RWERROR((ERR_GENERAL, SDL_GetError()));
+	if(!createSurface())
 		return 0;
-	}
 
 	// physical device and device
 	VkPhysicalDeviceVulkan13Features f13 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
@@ -1728,20 +2132,29 @@ termVulkan(void)
 }
 
 static int
-deviceSystemSDL3(DeviceReq req, void *arg, int32 n)
+deviceSystem(DeviceReq req, void *arg, int32 n)
 {
+	EngineOpenParams *openparams;
 	VideoMode *rwmode;
+	const char *name;
 
 	switch(req){
 	case DEVICEOPEN:
-		return openSDL3((EngineOpenParams*)arg);
+		openparams = (EngineOpenParams*)arg;
+		vkGlobals.winWidth = openparams->width;
+		vkGlobals.winHeight = openparams->height;
+		vkGlobals.winTitle = openparams->windowtitle;
+		vkGlobals.pWindow = openparams->window;
+		vkGlobals.externalWindow = *openparams->window != nil;
+		vkGlobals.numFrames = VK_MAX_FRAMES;
+		return openWindowSystem(openparams);
 	case DEVICECLOSE:
-		return closeSDL3();
+		return closeWindowSystem();
 
 	case DEVICEINIT:
-		return startSDL3() && startVulkan() && initVulkan();
+		return startWindow() && startVulkan() && initVulkan();
 	case DEVICETERM:
-		return termVulkan() && stopVulkan() && stopSDL3();
+		return termVulkan() && stopVulkan() && stopWindow();
 
 	case DEVICEFINALIZE:
 		return 1;
@@ -1753,22 +2166,21 @@ deviceSystemSDL3(DeviceReq req, void *arg, int32 n)
 		return vkGlobals.currentDisplay;
 
 	case DEVICESETSUBSYSTEM:
-		if(n >= vkGlobals.numDisplays)
+		vkGlobals.numDisplays = getNumDisplays();
+		if(n < 0 || n >= vkGlobals.numDisplays)
 			return 0;
 		vkGlobals.currentDisplay = n;
+#ifdef LIBRW_GLFW
+		vkGlobals.monitor = glfwGetMonitors(&vkGlobals.numDisplays)[n];
+#endif
 		return 1;
 
-	case DEVICEGETSUBSSYSTEMINFO: {
-		// sdl3 names a display by its id, not its index
-		int count;
-		SDL_DisplayID *displays = SDL_GetDisplays(&count);
-		const char *display_name = displays && n >= 0 && n < count ? SDL_GetDisplayName(displays[n]) : nil;
-		SDL_free(displays);
-		if(display_name == nil)
+	case DEVICEGETSUBSSYSTEMINFO:
+		name = getDisplayName(n);
+		if(name == nil)
 			return 0;
-		strncpy(((SubSystemInfo*)arg)->name, display_name, sizeof(SubSystemInfo::name));
+		strncpy(((SubSystemInfo*)arg)->name, name, sizeof(SubSystemInfo::name));
 		return 1;
-	}
 
 	case DEVICEGETNUMVIDEOMODES:
 		return vkGlobals.numModes;
@@ -1786,8 +2198,13 @@ deviceSystemSDL3(DeviceReq req, void *arg, int32 n)
 		if(n < 0)
 			return 0;
 		rwmode = (VideoMode*)arg;
+#ifdef LIBRW_GLFW
+		rwmode->width = vkGlobals.modes[n].mode.width;
+		rwmode->height = vkGlobals.modes[n].mode.height;
+#else
 		rwmode->width = vkGlobals.modes[n].mode.w;
 		rwmode->height = vkGlobals.modes[n].mode.h;
+#endif
 		rwmode->depth = vkGlobals.modes[n].depth;
 		rwmode->flags = vkGlobals.modes[n].flags;
 		return 1;
@@ -1826,7 +2243,7 @@ Device renderdevice = {
 	vk::im3DRenderPrimitive,
 	vk::im3DRenderIndexedPrimitive,
 	vk::im3DEnd,
-	vk::deviceSystemSDL3
+	vk::deviceSystem
 };
 
 }

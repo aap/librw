@@ -1,5 +1,15 @@
 #ifdef RW_VULKAN
+#ifdef LIBRW_SDL2
+#include <SDL.h>
+#elif defined(LIBRW_SDL3)
 #include <SDL3/SDL.h>
+#else
+#ifndef LIBRW_GLFW
+#define LIBRW_GLFW
+#endif
+#define GLFW_INCLUDE_NONE
+#include <GLFW/glfw3.h>
+#endif
 #endif
 
 namespace rw {
@@ -7,8 +17,13 @@ namespace rw {
 #ifdef RW_VULKAN
 struct EngineOpenParams
 {
-	SDL_Window **window;	// a window here is used instead of making one, it needs SDL_WINDOW_VULKAN
+	// a window here is used instead of making one
+#ifdef LIBRW_GLFW
+	GLFWwindow **window;	// made with GLFW_CLIENT_API set to GLFW_NO_API
+#else
+	SDL_Window **window;	// made with SDL_WINDOW_VULKAN
 	bool32 fullscreen;
+#endif
 	int width, height;
 	const char *windowtitle;
 };

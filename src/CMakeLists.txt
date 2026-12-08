@@ -210,20 +210,16 @@ set_target_properties(librw
 if(LIBRW_PLATFORM_VULKAN)
     # vk-bootstrap's header needs c++17
     set_target_properties(librw PROPERTIES CXX_STANDARD 17)
-    find_package(SDL3 CONFIG REQUIRED)
     # pipeline warm-up compiles on threads
     find_package(Threads REQUIRED)
-    target_compile_definitions(librw PUBLIC LIBRW_SDL3)
     target_link_libraries(librw
-        PUBLIC
-            SDL3::SDL3
         PRIVATE
             librw_vkdeps
             Threads::Threads
     )
 endif()
 
-if(LIBRW_PLATFORM_GL3)
+if(LIBRW_PLATFORM_GL3 OR LIBRW_PLATFORM_VULKAN)
     if (LIBRW_GL3_GFXLIB STREQUAL "GLFW")
         if (NOT TARGET glfw)
             find_package(glfw3 REQUIRED)
@@ -253,7 +249,9 @@ if(LIBRW_PLATFORM_GL3)
                 SDL3::SDL3
         )
     endif()
+endif()
 
+if(LIBRW_PLATFORM_GL3)
     set(OpenGL_GL_PREFERENCE GLVND)
     find_package(OpenGL)
     if(TARGET OpenGL::OpenGL)

@@ -1,4 +1,3 @@
-#include <SDL3/SDL.h>
 #include <volk.h>
 #include <vk_mem_alloc.h>
 
@@ -9,7 +8,13 @@ namespace vk {
 
 struct DisplayMode
 {
+#ifdef LIBRW_SDL2
 	SDL_DisplayMode mode;
+#elif defined(LIBRW_SDL3)
+	SDL_DisplayMode mode;
+#elif defined(LIBRW_GLFW)
+	GLFWvidmode mode;
+#endif
 	int32 depth;
 	uint32 flags;
 };
@@ -99,8 +104,14 @@ struct VkGlobals
 	bool32 vertexInputDynamic;	// VK_EXT_vertex_input_dynamic_state
 
 	// window
+#ifdef LIBRW_GLFW
+	GLFWwindow **pWindow;
+	GLFWwindow *window;
+	GLFWmonitor *monitor;
+#else
 	SDL_Window **pWindow;
 	SDL_Window *window;
+#endif
 	bool32 externalWindow;
 	int numDisplays;
 	int currentDisplay;
