@@ -4,6 +4,16 @@ librw
 This library is supposed to be a re-implementation of RenderWare graphics,
 or a good part of it anyway.
 
+# Background
+
+RenderWare is the game engine originally developed by Criterion.
+It powered a generation of titles, including the original
+Grand Theft Auto III, Vice City and San Andreas.
+Rockstar later moved to its in-house RAGE engine (from GTA IV onward);
+the 2021 Definitive Edition remasters of those games run on
+Unreal Engine 4, not RenderWare.
+librw reimplements the RenderWare Graphics part of the engine from scratch.
+
 It is intended to be cross-platform in two senses:
 support rendering on different platforms similar to RW;
 supporting all file formats for all platforms at all times and provide
