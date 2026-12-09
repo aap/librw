@@ -1447,10 +1447,24 @@ rasterRenderFast(Raster *raster, int32 x, int32 y)
 	case Raster::CAMERATEXTURE:
 		switch(src->type){
 		case Raster::CAMERA:
+		{
 			setActiveTexture(0);
 			glBindTexture(GL_TEXTURE_2D, natdst->texid);
-			glCopyTexSubImage2D(GL_TEXTURE_2D, 0, x, (dst->height-src->height)-y,
-				0, 0, src->width, src->height);
+			// A camera raster attached to the screen can be sized in window units while the
+			// frame buffer is in pixels (2x on HiDPI displays). Copy the real pixel size, like
+			// getFramebufferRect does for the viewport, otherwise only part of the frame is copied.
+			int32 srcWidth = src->width, srcHeight = src->height;
+			if(src->parent && src->parent->type == Raster::CAMERA){
+#ifdef LIBRW_SDL2
+				SDL_GetWindowSize(glGlobals.window, &srcWidth, &srcHeight);
+#elif defined(LIBRW_SDL3)
+				SDL_GetWindowSize(glGlobals.window, &srcWidth, &srcHeight);
+#elif defined(LIBRW_GLFW)
+				glfwGetFramebufferSize(glGlobals.window, &srcWidth, &srcHeight);
+#endif
+			}
+			glCopyTexSubImage2D(GL_TEXTURE_2D, 0, x, (dst->height-srcHeight)-y,
+				0, 0, srcWidth, srcHeight);
 			glBindTexture(GL_TEXTURE_2D, boundTexture[0]);
 			return 1;
 		}
