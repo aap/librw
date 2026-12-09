@@ -13,6 +13,8 @@ if(LIBRW_EXAMPLES)
         add_subdirectory(im2d)
         add_subdirectory(im3d)
         add_subdirectory(demoreel)
+        add_subdirectory(clumpview)
+        add_subdirectory(hopalong)
     endif()
 
     if(LIBRW_PLATFORM_PS2)
