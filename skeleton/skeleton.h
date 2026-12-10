@@ -84,6 +84,7 @@ struct Globals
 	int32 width;
 	int32 height;
 	bool32 quit;
+	bool32 minimized;
 };
 extern Globals globals;
 

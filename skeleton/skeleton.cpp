@@ -127,7 +127,6 @@ CameraSize(rw::Camera *cam, Rect *r, float viewWindow, float aspectRatio)
 
 	if(viewWindow != 0.0f){
 		rw::V2d vw;
-		// TODO: aspect ratio when fullscreen
 		if(r->w > r->h){
 			vw.x = viewWindow;
 			vw.y = viewWindow / ((float)r->w/r->h);
@@ -222,8 +221,21 @@ EventHandler(Event e, void *param)
 		ms = (MouseState*)param;
 		mouse.wheelDelta += ms->wheelDelta;
 		break;
+	case RESIZE:
+		// a minimized window reports a zero size on all backends;
+		// register it here so every app sees the same state
+		globals.minimized = ((Rect*)param)->w == 0 || ((Rect*)param)->h == 0;
+		break;
 	default:
 		break;
+	}
+
+	if(e == IDLE && globals.minimized){
+		// minimized: do not let the app render to the clamped 1x1 rasters.
+		// latch input state the same way the IDLE path below does.
+		prevmouse = mouse;
+		mouse.wheelDelta = 0.0f;
+		return EVENTPROCESSED;
 	}
 
 	s = AppEventHandler(e, param);

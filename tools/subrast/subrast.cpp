@@ -11,7 +11,6 @@ CameraSetViewWindow(rw::Camera *camera, float width, float height, float vw)
 {
 	rw::V2d viewWindow;
 
-	// TODO: aspect ratio when fullscreen
 	if(width > height){
 		viewWindow.x = vw;
 		viewWindow.y = vw / (width/height);
