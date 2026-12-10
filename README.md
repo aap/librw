@@ -7,6 +7,11 @@ or a good part of it anyway.
 # Background
 
 RenderWare is the game engine originally developed by Criterion.
+Electronic Arts acquired Criterion in 2004, and in the years
+that followed RenderWare was wound down as a licensed middleware
+product. Studios that had built on it moved on — to in-house
+engines such as Rockstar's RAGE, or to other middleware,
+Unreal Engine most prominently.
 It powered a generation of titles, including the original
 Grand Theft Auto III, Vice City and San Andreas.
 Rockstar later moved to its in-house RAGE engine (from GTA IV onward);
