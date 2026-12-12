@@ -1,0 +1,91 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [android]
+  workflow_dispatch:
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Ambil SDL2
+        run: git clone --depth 1 --branch release-2.30.10 https://github.com/libsdl-org/SDL.git SDL2
+
+      - name: Siapkan proyek Android
+        run: |
+          cp -r SDL2/android-project app-android
+          mkdir -p app-android/app/jni/SDL
+          cp -r SDL2/Android.mk SDL2/include SDL2/src app-android/app/jni/SDL/
+          sed -i "s/abiFilters 'arm64-v8a'/abiFilters 'arm64-v8a', 'armeabi-v7a'/" app-android/app/build.gradle
+          sed -i 's/>Game</>ReBase</' app-android/app/src/main/res/values/strings.xml
+
+      - name: Tulis program
+        run: |
+          cat > app-android/app/jni/src/YourSourceHere.c <<'EOF'
+          #include <stdio.h>
+          #include "SDL.h"
+          #include "SDL_opengles2.h"
+
+          static void catat(const char *pesan)
+          {
+              char path[512];
+              const char *dir = SDL_AndroidGetExternalStoragePath();
+              SDL_Log("%s: %s", pesan, SDL_GetError());
+              if (!dir) return;
+              SDL_snprintf(path, sizeof(path), "%s/log.txt", dir);
+              FILE *f = fopen(path, "a");
+              if (!f) return;
+              fprintf(f, "%s: %s\n", pesan, SDL_GetError());
+              fclose(f);
+          }
+
+          int main(int argc, char *argv[])
+          {
+              if (SDL_Init(SDL_INIT_VIDEO) != 0) { catat("SDL_Init gagal"); return 1; }
+
+              SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+              SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+              SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+
+              SDL_Window *jendela = SDL_CreateWindow("ReBase", 0, 0, 1280, 720,
+                  SDL_WINDOW_OPENGL | SDL_WINDOW_FULLSCREEN);
+              if (!jendela) { catat("Jendela gagal"); return 1; }
+
+              SDL_GLContext gl = SDL_GL_CreateContext(jendela);
+              if (!gl) { catat("OpenGL ES 3.0 gagal"); return 1; }
+              SDL_GL_SetSwapInterval(1);
+
+              int jalan = 1;
+              while (jalan) {
+                  SDL_Event e;
+                  while (SDL_PollEvent(&e))
+                      if (e.type == SDL_QUIT) jalan = 0;
+
+                  glClearColor(0.90f, 0.50f, 0.25f, 1.0f); /* oranye senja */
+                  glClear(GL_COLOR_BUFFER_BIT);
+                  SDL_GL_SwapWindow(jendela);
+              }
+
+              SDL_GL_DeleteContext(gl);
+              SDL_DestroyWindow(jendela);
+              SDL_Quit();
+              return 0;
+          }
+          EOF
+
+      - name: Build APK
+        run: |
+          cd app-android
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rebase-apk
+          path: app-android/app/build/outputs/apk/debug/*.apk
