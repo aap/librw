@@ -1577,17 +1577,23 @@ startSDL2(void)
 			if (win)
 				SDL_SetWindowDisplayMode(win, NULL);
 		}
-		if(win){
+		if(win == nil)
+			continue;
+		// The window does not tell whether the driver has this
+		// profile: only the context does. Without it, try the next.
+		ctx = SDL_GL_CreateContext(win);
+		if(ctx){
 			gl3Caps.gles = profiles[i].gl == SDL_GL_CONTEXT_PROFILE_ES;
 			gl3Caps.glversion = profiles[i].major*10 + profiles[i].minor;
 			break;
 		}
+		SDL_DestroyWindow(win);
+		win = nil;
 	}
 	if(win == nil){
 		RWERROR((ERR_GENERAL, SDL_GetError()));
 		return 0;
 	}
-	ctx = SDL_GL_CreateContext(win);
 
 	if (!((gl3Caps.gles ? gladLoadGLES2Loader : gladLoadGLLoader) ((GLADloadproc) SDL_GL_GetProcAddress, gl3Caps.glversion)) ) {
 		RWERROR((ERR_GENERAL, "gladLoadGLLoader failed"));
@@ -1748,17 +1754,23 @@ startSDL3(void)
 			if (win)
 				SDL_SetWindowFullscreenMode(win, NULL);
 		}
-		if(win){
+		if(win == nil)
+			continue;
+		// The window does not tell whether the driver has this
+		// profile: only the context does. Without it, try the next.
+		ctx = SDL_GL_CreateContext(win);
+		if(ctx){
 			gl3Caps.gles = profiles[i].gl == SDL_GL_CONTEXT_PROFILE_ES;
 			gl3Caps.glversion = profiles[i].major*10 + profiles[i].minor;
 			break;
 		}
+		SDL_DestroyWindow(win);
+		win = nil;
 	}
 	if(win == nil){
 		RWERROR((ERR_GENERAL, SDL_GetError()));
 		return 0;
 	}
-	ctx = SDL_GL_CreateContext(win);
 
 	if (!((gl3Caps.gles ? gladLoadGLES2Loader : gladLoadGLLoader) ((GLADloadproc) SDL_GL_GetProcAddress, gl3Caps.glversion)) ) {
 		RWERROR((ERR_GENERAL, "gladLoadGLLoader failed"));
